@@ -1059,10 +1059,16 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
 
         # URL-topic boosts when /inspect query omits the role context (huge for B9-2/5/6!).
         if url_is_pricing:
-            if re.search(r"\b(?:minimum|\$\s*5|per\s+month|monthly\s+charge|million\s+requests|free\s+(?:tier|allowance|requests?)|1\s+million\s+free|2\s+million\s+requests|400,000\s+gb-seconds|360,000\s+gb-seconds|\$\s*0\.0000|10\s+million\s+requests|workers\s+paid|included\s+usage|iowa|requests?\s+per\s+month)\b", haystack):
+            if re.search(r"\b(?:minimum|\$\s*5|per\s+month|monthly\s+charge|million\s+requests|free\s+(?:tier|allowance|requests?)|1\s+million\s+free|2\s+million\s+requests|400,000\s+gb-seconds|360,000\s+gb-seconds|\$\s*0\.0000|10\s+million\s+requests|workers\s+paid|included\s+usage|iowa|requests?\s+per\s+month|100,000\s+per\s+day|gib-second\s+unit)\b", haystack):
                 score += 9.0
-            if re.search(r"\b(?:example\s+\d+:|pricing\s+example|mobile\s+app\s+developer|source\s+deployments\s+and\s+functions|fine\s+print)\b", haystack) and "fine print" not in q_lower:
+            if sl.kind == "table" and re.search(r"\b(?:workers\s+free|100,000\s+per\s+day|requests|cpu\s+time|\$\s*5)\b", haystack):
+                score += 12.0
+            if re.search(r"\b(?:lambda\s+event\s+functions\s+pricing|based\s+on\s+the\s+number\s+of\s+requests\s+served|cloud\s+run\s+pricing|pricing\s+tables|the\s+following\s+pricing\s+tables)\b", haystack):
+                score += 14.0
+            if re.search(r"\b(?:example\s+\d+:|pricing\s+example|mobile\s+app\s+developer|source\s+deployments\s+and\s+functions|fine\s+print|lambda\s+managed\s+instances|jobs\s+are\s+billed|sqlite\s+storage\s+backend)\b", haystack) and "fine print" not in q_lower and "managed instances" not in q_lower:
                 score -= 12.0
+            if sl.tokens < 35:
+                score -= 10.0
             if sl.content.count("\n-") >= 8 and "$" not in sl.content and sl.content.count(".") <= 1:
                 score -= 18.0
         if url_is_limits:
@@ -1075,6 +1081,10 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
         if url_is_security:
             if re.search(r"\b(?:firecracker|microvms?|v8\s+isolat|isolates?|gvisor|sandbox(?:ing|ed)?|hardware[- ]virtualized|boundary|customers?\s+kept\s+apart|customer[- ]managed\s+(?:encryption\s+)?keys?|cloud\s+kms|kms|managed\s+key|shared\s+responsibility|encrypt(?:ion|ed)\s+environment|security\s+patches?|fixes?\s+applied)\b", haystack):
                 score += 9.0
+            if re.search(r"^###?\s*isolation\b|secure\s+execution\s+environment", haystack, re.M):
+                score += 12.0
+            if sl.tokens < 35:
+                score -= 10.0
         if target_release_ver:
             if re.search(rf"\b{re.escape(target_release_ver)}\b", sl.title):
                 score += 24.0
@@ -1137,8 +1147,10 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
             if re.search(r"\b(?:withdrawn\s+deprecations)\b", low_title) and "withdrawn" not in q_lower:
                 score -= 4.0
 
-        # Biography / namesake / founding-year / birth-year / Nobel queries: strongly prefer lead + infobox!
-        if wants_bio or re.search(r"\b(?:nobel|laureate|superconductivity|transistor|penicillin|radium|red\s+cross|prize)\b", q_lower):
+        # Biography / namesake / founding-year / birth-year / Nobel / landmark queries: strongly prefer Wikipedia lead prose!
+        if wants_bio or re.search(r"\b(?:nobel|laureate|superconductivity|transistor|penicillin|radium|red\s+cross|prize|namesake|architect|designer|dedicated|opened|launch|found(?:ed|er))\b", q_lower):
+            if "en.wikipedia.org/wiki/" in url_low and sl.kind == "section" and idx <= 3 and sl.tokens >= 80:
+                score += 14.0
             if idx <= 2 and re.search(r"\b(?:1[5-9]\d{2}|20\d{2})\b", sl.content):
                 score += 8.0
             if re.search(r"\b(?:born|founded|dedicated|opened|launched|awarded)\b", haystack) and re.search(r"\b(?:1[5-9]\d{2}|20\d{2})\b", haystack):

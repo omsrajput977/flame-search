@@ -321,8 +321,12 @@ class EngineFetcher:
                         chunks.append(chunk)
                     body = b"".join(chunks)
                     if cookies is not None and same_host(url, current_url):
-                        for k, v in resp.cookies.items():
-                            cookies[k] = v
+                        try:
+                            for c in resp.cookies.jar:
+                                if c.name and c.value is not None:
+                                    cookies[c.name] = c.value
+                        except Exception:
+                            pass
 
                     # aiter_bytes() already decodes content-encoding; strip those headers so
                     # the rebuilt Response does not try to decompress plain bytes a second time.
