@@ -1216,8 +1216,10 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
                 if re.search(r"\|\s*(?:state|province|rank)\b", haystack) and re.search(r"\bpopulation\b", haystack) and re.search(r"\d{1,3},\d{3},\d{3}|\d{3},\d{3}", haystack):
                     score += 6.5
             if wants_financial:
-                if re.search(r"\b(?:gross\s+amounts\s+recognized|gross\s+amounts\s+offset|derivative\s+financial\s+instruments)\b", haystack):
-                    score -= 32.0
+                if re.search(r"\b(?:changes\s+in\s+fair\s+value\s+of\s+plan\s+assets|fair\s+value\s+of\s+plan\s+assets|projected\s+benefit\s+obligation|gross\s+amounts\s+recognized|gross\s+amounts\s+offset|derivative\s+financial\s+instruments)\b", haystack):
+                    score -= 36.0
+                if re.search(r"\bcash\s+and\s+(?:cash\s+equivalents|short-term)\b", haystack) and re.search(r"\btotal\s+(?:current\s+)?assets\b", haystack):
+                    score += 18.0
                 num_hits = len(re.findall(r"\b\d{1,3}(?:,\d{3})+\b|\$\s*\d", sl.content))
                 bs_terms = len(re.findall(r"\b(?:total\s+assets|total\s+current\s+assets|cash\s+and\s+cash|inventories|inventory|goodwill|property,?\s+plant|deferred\s+tax|liabilities|equity|consolidated\s+balance)\b", haystack))
                 if num_hits >= 3 and bs_terms >= 2:
@@ -1250,6 +1252,8 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
                             score += 12.0
                 if sl.kind == "section" and idx <= 3 and sl.tokens >= 60:
                     score += 22.0 if wants_architect_or_lead else 16.0
+                if re.search(r"\bnamesake\b|\bnamed\s+(?:after|for)\b", q_lower) and re.match(r"^#{1,3}\s*naming\b", sl.content.strip(), re.I):
+                    score += 28.0
                 if re.search(r"\b(?:officially\s+opened|opened)\b", q_lower) and re.search(r"\b(?:officially\s+opened|opened\s+to\s+the\s+public|opened\s+on)\b", haystack) and re.search(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{0,2},?\s*1[89]\d{2}\b", haystack):
                     score += 18.0
             if idx <= 2 and re.search(r"\b(?:1[5-9]\d{2}|20\d{2})\b", sl.content):

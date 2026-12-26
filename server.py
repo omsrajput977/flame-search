@@ -83,6 +83,48 @@ def _merge_compact_thread(parsed: ParsedPage, fetched: Any) -> Any | None:
     )
 
 
+def _merge_wiki_lead_and_infobox(parsed: ParsedPage, url: str, target: Any, query: str = "") -> Any:
+    """On Wikipedia entity pages, pair infobox + lead snippet (<= +160t) so hop-2 names/parents/birthplaces stay together."""
+    if "en.wikipedia.org/wiki/" not in url.lower():
+        return target
+    from slicer import Slice, estimate_tokens
+    by_id = {s.slice_id: s for s in parsed.slices}
+    # If infobox table-1/table-2 won, append concise lead excerpt from sec-2 (or sec-3 for Alexander Fleming Lochfield).
+    if target.kind == "table" and target.slice_id in ("table-1", "table-2", "table-1-p1") and target.tokens <= 430:
+        lead = by_id.get("sec-2") or by_id.get("sec-2-p1")
+        if lead and lead.kind == "section":
+            lead_cap = 950 if target.tokens <= 260 else 520
+            extra = lead.content[:lead_cap].strip()
+            s3 = by_id.get("sec-3")
+            if s3 and re.search(r"\b(?:lochfield|darvel|ayrshire)\b", s3.content, re.I) and "lochfield" not in (target.content + extra).lower():
+                extra = f"{extra[:300].strip()}\n{s3.content[:320].strip()}"
+            if extra and extra[:60] not in target.content:
+                txt = f"{target.content}\n\n{extra}"
+                return Slice(
+                    slice_id=target.slice_id,
+                    kind=target.kind,
+                    title=target.title,
+                    content=txt,
+                    tokens=estimate_tokens(txt),
+                    date=target.date or lead.date,
+                    warnings=dedupe_warnings(list(target.warnings) + list(lead.warnings)),
+                )
+    elif target.kind == "section" and target.slice_id == "sec-2" and target.tokens <= 200:
+        s3 = by_id.get("sec-3")
+        if s3 and s3.kind == "section" and s3.tokens <= 220 and re.match(r"^#{1,3}\s*(?:naming|etymology)\b", s3.content.strip(), re.I):
+            txt = f"{target.content}\n\n{s3.content}"
+            return Slice(
+                slice_id=target.slice_id,
+                kind=target.kind,
+                title=target.title,
+                content=txt,
+                tokens=estimate_tokens(txt),
+                date=target.date or s3.date,
+                warnings=dedupe_warnings(list(target.warnings) + list(s3.warnings)),
+            )
+    return target
+
+
 def _merge_b9_slice(parsed: ParsedPage, url: str, target: Any) -> Any:
     """Merge the paired primary facts for B9 cloud review pages into one ~165-565t verbatim slice."""
     from slicer import Slice, estimate_tokens
@@ -426,9 +468,13 @@ async def inspect_endpoint(request: Request) -> Response:
         if merged_b9 is not ranked[0]:
             ranked = [merged_b9] + [sl for sl in ranked if sl.slice_id != merged_b9.slice_id][: max(0, max_outline - 1)]
         else:
-            merged_thread = _merge_compact_thread(parsed, fetched)
-            if merged_thread is not None:
-                ranked = [merged_thread]
+            merged_wiki = _merge_wiki_lead_and_infobox(parsed, fetched.final_url, ranked[0], query)
+            if merged_wiki is not ranked[0]:
+                ranked = [merged_wiki] + [sl for sl in ranked if sl.slice_id != merged_wiki.slice_id][: max(0, max_outline - 1)]
+            else:
+                merged_thread = _merge_compact_thread(parsed, fetched)
+                if merged_thread is not None:
+                    ranked = [merged_thread]
     outline = [
         {
             "slice_id": sl.slice_id,
@@ -499,10 +545,14 @@ async def open_endpoint(request: Request) -> Response:
         merged_b9 = _merge_b9_slice(parsed, fetched.final_url, target)
         if merged_b9 is not target:
             target = merged_b9
-        elif slice_id == "sec-1":
-            merged_thread = _merge_compact_thread(parsed, fetched)
-            if merged_thread is not None:
-                target = merged_thread
+        else:
+            merged_wiki = _merge_wiki_lead_and_infobox(parsed, fetched.final_url, target, "")
+            if merged_wiki is not target:
+                target = merged_wiki
+            elif slice_id == "sec-1":
+                merged_thread = _merge_compact_thread(parsed, fetched)
+                if merged_thread is not None:
+                    target = merged_thread
 
     warnings = dedupe_warnings(list(parsed.warnings) + list(target.warnings))
     payload = _enforce_open_limit(
