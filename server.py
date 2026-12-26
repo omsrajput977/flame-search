@@ -263,7 +263,7 @@ async def inspect_endpoint(request: Request) -> Response:
         return _error_response(fetched.error_code, fetched.error_message or "Fetch failed.", status, account)
 
     parsed = _parse_fetched(fetched, account)
-    ranked = rank_slices(parsed.slices, query, max_slices=DEFAULT_OUTLINE_SLICES)
+    ranked = rank_slices(parsed.slices, query, max_slices=DEFAULT_OUTLINE_SLICES, url=fetched.final_url)
     outline = [
         {
             "slice_id": sl.slice_id,

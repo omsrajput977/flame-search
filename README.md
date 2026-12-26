@@ -46,3 +46,4 @@ bash run-benchmark.sh
 | v6 | 16 / 55 | 2,094 | Verbatim row-filtered table slices (`43–77t`) |
 | v7 | 19 / 55 | 1,169 | Compact top-3 `/find` & top-5 `/inspect` (`498 B` avg), 6/8 on B7 |
 | v8 | 19 / 55 | 715 | Top-2 `/find` & top-4 `/inspect` (`429 B` avg), 9/9 role URL routing, new passes `A1-18`/`21`/`23`/`24` |
+| v9 | 20 / 55 | 738 | URL-topic boosts, `"as of"` cutoff, disambig/chart demotion (**9/15** on B1, **100% PEPs & RFCs**) |

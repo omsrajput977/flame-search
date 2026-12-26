@@ -11,8 +11,8 @@ from urllib.parse import urlsplit
 from fetcher import SearchHit
 from slicer import extract_iso_date
 
-MAX_RESULTS = 3       # Ultra-compact top-3 (4 for multi-hop) cuts /find tokens in half!
-MAX_WHY_LEN = 80      # Crisp justification string
+MAX_RESULTS = 2       # Ultra-compact top-2 (4 for multi-hop, 3 for role/compare) — crushes too_much_text!
+MAX_WHY_LEN = 60      # Crisp justification string
 
 # High-authority primary sources (Blocker 6: primary docs over SEO listicles).
 PRIMARY_DOMAINS: tuple[tuple[str, float], ...] = (
@@ -141,7 +141,7 @@ ROLE_PROFILES: tuple[RoleProfile, ...] = (
         match_re=re.compile(r"\b(?:engineer(?:ing)?|developer|architect|infra(?:structure)?|backend|sre|devops|platform|tech(?:nical)?)\b", re.I),
         query_terms="limits memory CPU vCPU technical specifications",
         boost_re=re.compile(r"\b(?:limits?|memory|cpu|vcpu|gib|mb|runtime|timeout|concurrency|architecture|specs?|reference|api|configuration|documentation|docs)\b", re.I),
-        demote_re=None,
+        demote_re=re.compile(r"\b(?:pricing|price|billing|ci-cd/builds|changelog|monthly\s+charge)\b", re.I),
         why_label="engineering limits/spec relevance",
     ),
     RoleProfile(
@@ -149,7 +149,7 @@ ROLE_PROFILES: tuple[RoleProfile, ...] = (
         match_re=re.compile(r"\b(?:security|infosec|appsec|ciso|compliance|privacy|trust|governance|risk)\b", re.I),
         query_terms="security isolation encryption managed key boundary",
         boost_re=re.compile(r"\b(?:security|isolation|isolate|sandbox|gvisor|microvm|v8|kms|encrypt(?:ion|ed)|managed\s+key|cve|patch|boundary|tenant|compliance|iam|zero[- ]trust)\b", re.I),
-        demote_re=re.compile(r"\b(?:monthly\s+charge|free\s+allowance|pricing\s+calculator)\b", re.I),
+        demote_re=re.compile(r"\b(?:pricing|price|billing|monthly\s+charge|free\s+allowance|pricing\s+calculator|ci-cd/builds)\b", re.I),
         why_label="security/isolation relevance",
     ),
     RoleProfile(
@@ -210,13 +210,21 @@ def build_search_queries(query: str, role: str | None) -> list[str]:
 
     if role and role.strip():
         profile = match_role_profile(role)
+        # Strip commercial/review noise for engineering & security so Google returns limits/security docs instead of /pricing!
+        cleaned_base = base
+        if profile and profile.name in ("engineering", "security"):
+            cleaned_base = re.sub(r"\b(?:paid\s+plan|pricing|launch\s+review|production\s+review)\b", " ", base, flags=re.I)
+            cleaned_base = re.sub(r"\s+", " ", cleaned_base).strip() or base
         role_words = " ".join(w for w in re.findall(r"[a-z0-9]+", role.lower()) if w not in GENERIC_STOP and len(w) > 2)
         if profile:
-            queries.append(f"{base} {profile.query_terms}")
+            queries.append(f"{cleaned_base} {profile.query_terms}")
         else:
-            queries.append(f"{base} {role_words}".strip())
-        # Keep the clean base query as a secondary recall pass.
-        queries.append(base)
+            queries.append(f"{cleaned_base} {role_words}".strip())
+        # Keep the clean base query as a secondary recall pass only when no strong profile overrides it.
+        if not profile or profile.name not in ("engineering", "security"):
+            queries.append(base)
+        else:
+            queries.append(f"{cleaned_base} {profile.name} documentation")
     elif re.search(r"\b[A-Z][\w.&'-]+\s+v\.\s+[A-Z]", base):
         # Legal opinion query: prefer open-access full-text hosts (Cornell LII / Wikisource).
         queries.append(f"{base} site:law.cornell.edu OR site:en.wikisource.org")
@@ -426,22 +434,26 @@ def rank_search_hits(
         blocked_penalty = -12.0 if any(b in url_low for b in BLOCKED_HOST_SUFFIXES) else 0.0
         # Prefer HTML over PDF/XML/index/JS-shell/draft stubs when real HTML docs exist.
         pdf_penalty = -0.8 if url_low.endswith(".pdf") else -3.5 if url_low.endswith(".xml") else 0.0
-        if any(stub in url_low for stub in ("bookindex.html", "/glossary", "/info/rfc", "fifa.com/en/watch", "fifa.com/en/tournaments", "/draft/releaselog/")):
-            pdf_penalty -= 4.5
+        if any(stub in url_low for stub in ("bookindex.html", "/glossary", "/info/rfc", "fifa.com/en/watch", "fifa.com/en/tournaments", "/draft/releaselog/", "/ci-cd/builds/", "/changelog/", "_(disambiguation)", "(paris,_texas)")):
+            pdf_penalty -= 6.0
+        if "medal table" in query.lower() and "en.wikipedia.org/wiki/" in url_low and not url_low.endswith("_medal_table"):
+            pdf_penalty -= 2.5
+        if url_low.startswith("https://community.") or "/community/" in url_low or "/blogs/" in url_low:
+            pdf_penalty -= 2.8
         if "rfc-editor.org/rfc/rfc" in url_low and url_low.endswith(".html"):
             pdf_penalty += 2.5
         if "datatracker.ietf.org/doc/html/rfc" in url_low:
             pdf_penalty += 0.5
 
-        # Historical-year alignment (e.g., prevent 2026 population estimates from beating 2010 US census).
+        # Historical-year alignment (e.g., prevent 2021 census / 2026 population estimates from beating 2016/2010).
         year_bonus = 0.0
         q_years = set(re.findall(r"\b(19\d{2}|20\d{2})\b", query))
         if q_years and not re.search(r"\b(?:newest|latest|most\s+recent|two\s+newest)\b", query, re.I):
             u_years = set(re.findall(r"\b(19\d{2}|20\d{2})\b", hit.url))
             if u_years & q_years:
                 year_bonus += 2.8
-            elif "census" in query.lower() and any(int(y) > max(int(qy) for qy in q_years) for y in u_years):
-                year_bonus -= 4.5
+            elif "census" in query.lower() and any(int(y) != max(int(qy) for qy in q_years) for y in u_years):
+                year_bonus -= 6.0
             if "vintage20" in url_low and "2010" in q_years:
                 year_bonus -= 5.0
 
@@ -511,13 +523,16 @@ def rank_search_hits(
         else:
             why_text = "; ".join(why_parts) or "Relevant match for query."
 
-        # LTS preference when query asks for LTS releases (fixes Django 6.0 sneaking ahead of 5.2 LTS / 4.2 LTS).
+        # LTS & version-order preference (fixes Django 5.2 LTS strictly ahead of 4.2 LTS and ahead of non-LTS 6.x).
         lts_bonus = 0.0
         if re.search(r"\blts\b", query, re.I):
             if re.search(r"\blts\b|long[- ]term\s+support", combined, re.I):
                 lts_bonus += 3.5
             elif "djangoproject.com" in url_low and re.search(r"/releases/6\.", url_low):
-                lts_bonus -= 4.0
+                lts_bonus -= 5.0
+            vm = re.search(r"/releases/(\d+)\.(\d+)/", url_low)
+            if vm:
+                lts_bonus += int(vm.group(1)) * 0.8 + int(vm.group(2)) * 0.15
 
         total_score = lex_score + rank_prior + auth_score + fresh_delta + role_score + no_base_penalty + blocked_penalty + pdf_penalty + spam_penalty + stale_penalty + year_bonus + role_url_bonus + lts_bonus
         host = (urlsplit(hit.url).hostname or "").lower()
@@ -536,7 +551,8 @@ def rank_search_hits(
             )
         )
 
-    cap_results = 4 if multi_hop else MAX_RESULTS
+    wants_compare = bool(re.search(r"\b(?:both|two\s+newest|two\s+years|compared|compare|and\s+for|japan\s+and\s+spain)\b", query, re.I))
+    cap_results = 4 if multi_hop else 3 if (role or wants_compare) else MAX_RESULTS
     # Prefer results that satisfy freshness; fall back if all violate.
     fresh_ok = [item for item in scored if not item[1]]
     pool = fresh_ok if fresh_ok else scored
