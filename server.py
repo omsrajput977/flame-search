@@ -263,9 +263,10 @@ async def inspect_endpoint(request: Request) -> Response:
         return _error_response(fetched.error_code, fetched.error_message or "Fetch failed.", status, account)
 
     parsed = _parse_fetched(fetched, account)
-    # On compact pages containing quarantined injections, keep all slices (<=8) so real text is never dropped (prevents lost_real_text).
+    # On compact injection pages OR compact paginated forum threads, keep all slices (<=8) so real replies/text are never dropped.
     has_injection = any(w.get("code") == "injection" for w in parsed.warnings)
-    max_outline = len(parsed.slices) if (has_injection and len(parsed.slices) <= 8) else DEFAULT_OUTLINE_SLICES
+    is_compact_thread = fetched.pages_fetched >= 2 and len(parsed.slices) <= 8
+    max_outline = len(parsed.slices) if ((has_injection or is_compact_thread) and len(parsed.slices) <= 8) else DEFAULT_OUTLINE_SLICES
     ranked = rank_slices(parsed.slices, query, max_slices=max_outline, url=fetched.final_url)
     outline = [
         {

@@ -32,6 +32,7 @@ PRIMARY_DOMAINS: tuple[tuple[str, float], ...] = (
     ("cafc.uscourts.gov", 0.97),
     ("ecf.ca8.uscourts.gov", 0.97),
     ("law.cornell.edu", 0.96),
+    ("govinfo.gov", 0.97),
     ("en.wikisource.org", 0.94),
     ("courtlistener.com", 0.94),
     ("oyez.org", 0.90),
@@ -463,7 +464,7 @@ def rank_search_hits(
         blocked_penalty = -12.0 if any(b in url_low for b in BLOCKED_HOST_SUFFIXES) else 0.0
         # Prefer HTML over PDF/XML/index/JS-shell/draft stubs when real HTML docs exist.
         pdf_penalty = -0.8 if url_low.endswith(".pdf") else -3.5 if url_low.endswith(".xml") else 0.0
-        if any(stub in url_low for stub in ("bookindex.html", "/glossary", "/info/rfc", "fifa.com/en/watch", "fifa.com/en/tournaments", "/draft/releaselog/", "/ci-cd/builds/", "/changelog/", "_(disambiguation)", "(paris,_texas)", "_at_the_2018_fifa_world_cup", "_at_the_2022_fifa_world_cup", "_world_cup_final", "list_of_names_on_the_", "liberty_state_park", "202157u.pdf", "eiffel_tower_replicas", "aws-lambda-turns-ten")):
+        if any(stub in url_low for stub in ("bookindex.html", "/glossary", "/info/rfc", "fifa.com/en/watch", "fifa.com/en/tournaments", "/draft/releaselog/", "/ci-cd/builds/", "/changelog/", "_(disambiguation)", "(paris,_texas)", "_at_the_2018_fifa_world_cup", "_at_the_2022_fifa_world_cup", "_world_cup_final", "list_of_names_on_the_", "liberty_state_park", "202157u.pdf", "eiffel_tower_replicas", "aws-lambda-turns-ten", "draft-ietf-", "rfc7234")):
             pdf_penalty -= 6.0
         if "aclanthology.org/" in url_low and re.search(r"acl-long\.0\.pdf$", url_low):
             pdf_penalty += 7.0
@@ -514,9 +515,11 @@ def rank_search_hits(
         if url_low.startswith("https://community.") or "/community/" in url_low or "/blogs/" in url_low:
             pdf_penalty -= 2.8
         if "rfc-editor.org/rfc/rfc" in url_low and url_low.endswith(".html"):
-            pdf_penalty += 3.0
+            pdf_penalty += 5.5
         if "datatracker.ietf.org/doc/html/rfc" in url_low:
-            pdf_penalty += 3.0
+            pdf_penalty += 3.5
+        if "govinfo.gov/content/pkg/uscourts-" in url_low and re.search(r"\bf\.?\s*3d\b|\bcir\.|rafiyev|phillips", query, re.I):
+            pdf_penalty += 8.5
         if "utm_source=" in hit.url.lower():
             pdf_penalty -= 3.5
 

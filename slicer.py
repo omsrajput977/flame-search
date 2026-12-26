@@ -1048,6 +1048,9 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
         if wants_latest and sl.date:
             score += 0.5
         if wants_fix:
+            # On multi-reply threads, working fixes overwhelmingly arrive in later replies, not early guesses.
+            if sl.kind == "section" and sl.tokens >= 40 and n_docs >= 3:
+                score += (idx / max(1, n_docs - 1)) * 4.5
             if re.search(r"\b(?:confirmed|that\s+did\s+it|fixed\s+it|this\s+fixed|worked\s+for\s+me|replaced\s+the|root\s+cause\s+was|solved\s+it|problem\s+gone|stopped\s+tripping)\b", haystack):
                 score += 8.0
             elif sl.tokens >= 55 and re.search(r"\b(?:solved|fixed|working\s+fix|this\s+worked|accepted\s+answer|root\s+cause|solution|replace\s+the)\b", haystack):
