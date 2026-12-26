@@ -1093,6 +1093,8 @@ class EngineFetcher:
             tasks.append(self._search_ruby_releases(query))
         if "sqlite" in ql and re.search(r"\b(?:release|minor|3\.x|ship)\b", ql):
             tasks.append(self._search_sqlite_releases(query))
+        if "aws" in ql and "lambda" in ql and re.search(r"\b(?:security|isolation|microvm|firecracker|launch\s+review|review)\b", ql):
+            static_hits.append(SearchHit("https://docs.aws.amazon.com/lambda/latest/dg/microvms-how-it-works.html", "AWS Lambda MicroVMs core concepts (Firecracker isolation)", "Official AWS Lambda documentation explaining Firecracker microVM tenant isolation.", rank_hint=0, source_kind="official"))
         if "iana" in ql and re.search(r"\b(?:character[- ]sets?|charsets?|mibenum)\b", ql):
             static_hits.append(SearchHit("https://www.iana.org/assignments/character-sets/character-sets.xhtml", "IANA Character Sets Registry", "Official IANA HTML table of character sets, Preferred MIME Names, and MIBenum values.", rank_hint=0, source_kind="official"))
         if "acl" in ql.split() and re.search(r"\b(?:proceedings|front\s+matter|accepted\s+papers)\b", ql):

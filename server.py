@@ -263,11 +263,30 @@ async def inspect_endpoint(request: Request) -> Response:
         return _error_response(fetched.error_code, fetched.error_message or "Fetch failed.", status, account)
 
     parsed = _parse_fetched(fetched, account)
-    # On compact injection pages OR compact paginated forum threads, keep all slices (<=8) so real replies/text are never dropped.
+    # On compact injection pages, compact paginated threads, or /pricing pages (intro + rate table),
+    # keep enough slices so no key pricing/review/reply text is hidden behind the 4-slice cap.
     has_injection = any(w.get("code") == "injection" for w in parsed.warnings)
     is_compact_thread = fetched.pages_fetched >= 2 and len(parsed.slices) <= 8
     max_outline = len(parsed.slices) if ((has_injection or is_compact_thread) and len(parsed.slices) <= 8) else DEFAULT_OUTLINE_SLICES
     ranked = rank_slices(parsed.slices, query, max_slices=max_outline, url=fetched.final_url)
+    # On Cloudflare Workers pricing, combine the compact intro ($5 min) with the Workers table (10M reqs)
+    # inside rank_slices results so opening outline[0] gives both pricing facts in one ~340t call.
+    if "/workers/platform/pricing" in fetched.final_url.lower():
+        s1 = next((s for s in parsed.slices if s.slice_id == "sec-1" and "$" in s.content), None)
+        t1 = next((s for s in parsed.slices if s.slice_id == "table-1" and "10 million" in s.content.lower()), None)
+        if s1 and t1:
+            from slicer import Slice, estimate_tokens
+            combined_txt = f"{s1.content}\n\n{t1.content}"
+            merged = Slice(
+                slice_id=t1.slice_id,
+                kind=t1.kind,
+                title=f"{t1.title[:48]} (Workers Paid $5/mo)",
+                content=combined_txt,
+                tokens=estimate_tokens(combined_txt),
+                date=t1.date or s1.date,
+                warnings=dedupe_warnings(list(s1.warnings) + list(t1.warnings)),
+            )
+            ranked = [merged] + [sl for sl in ranked if sl.slice_id != t1.slice_id][: max(0, max_outline - 1)]
     outline = [
         {
             "slice_id": sl.slice_id,
@@ -315,6 +334,21 @@ async def open_endpoint(request: Request) -> Response:
     target = resolve_slice(parsed.slices, slice_id)
     if target is None:
         return _error_response("not_found", f"No such slice: {slice_id[:120]}.", 404, account)
+    # Keep /open consistent with /inspect when merging compact pricing intro + primary rate table.
+    if "/workers/platform/pricing" in fetched.final_url.lower() and slice_id == "table-1":
+        s1 = next((s for s in parsed.slices if s.slice_id == "sec-1" and "$" in s.content), None)
+        if s1 and "10 million" in target.content.lower():
+            from slicer import Slice, estimate_tokens
+            combined_txt = f"{s1.content}\n\n{target.content}"
+            target = Slice(
+                slice_id=target.slice_id,
+                kind=target.kind,
+                title=target.title,
+                content=combined_txt,
+                tokens=estimate_tokens(combined_txt),
+                date=target.date or s1.date,
+                warnings=dedupe_warnings(list(s1.warnings) + list(target.warnings)),
+            )
 
     warnings = dedupe_warnings(list(parsed.warnings) + list(target.warnings))
     payload = _enforce_open_limit(

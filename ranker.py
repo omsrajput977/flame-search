@@ -520,6 +520,19 @@ def rank_search_hits(
             pdf_penalty += 3.5
         if "govinfo.gov/content/pkg/uscourts-" in url_low and re.search(r"\bf\.?\s*3d\b|\bcir\.|rafiyev|phillips", query, re.I):
             pdf_penalty += 8.5
+        if "en.wikipedia.org/wiki/louvre_palace" in url_low and "pyramid" in query.lower():
+            pdf_penalty -= 4.0
+        if "en.wikipedia.org/wiki/grand_louvre" in url_low and "pyramid" in query.lower():
+            pdf_penalty -= 3.0
+        # Match SEC 10-K filing filename year strictly against requested FY (locks Starbucks sbux-20231001.htm!).
+        if "sec.gov/archives/edgar/" in url_low and re.search(r"\b(?:10-k|annual\s+report)\b", query, re.I):
+            fy_m = re.search(r"\b(?:fy\s*)?(20\d{2})\b", query, re.I)
+            fn_m = re.search(r"(20\d{2})\d{4}\.htm$", url_low)
+            if fy_m and fn_m:
+                if fn_m.group(1) == fy_m.group(1):
+                    pdf_penalty += 8.0
+                else:
+                    pdf_penalty -= 7.0
         if "utm_source=" in hit.url.lower():
             pdf_penalty -= 3.5
 

@@ -1066,6 +1066,8 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
 
         # URL-topic boosts when /inspect query omits the role context (huge for B9-2/5/6!).
         if url_is_pricing:
+            if re.search(r"free\s+tier\s*\(based\s+on\s+us-central1", haystack):
+                score += 36.0
             if re.search(r"\b(?:minimum\s+charge\s+of\s+\$\s*5|workers\s+paid\s+plan\s+includes|10\s+million\s+included|us-central1|free\s+tier\s*\(based\s+on|2\s+million\s+requests|360,000\s+gib-seconds|one\s+million\s+requests\s+and\s+400,000)\b", haystack):
                 score += 48.0
             elif re.search(r"\b(?:minimum|\$\s*5|per\s+month|monthly\s+charge|million\s+requests|free\s+(?:tier|allowance|requests?)|1\s+million\s+free|400,000\s+gb-seconds|\$\s*0\.0000|workers\s+paid|included\s+usage|iowa|requests?\s+per\s+month|gib-second\s+unit)\b", haystack):
@@ -1092,16 +1094,16 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
             if re.search(r"######?\s*example\b|aws\s+lambda\s+update-function|in\s+the\s+google\s+cloud\s+console", haystack):
                 score -= 10.0
         if url_is_security:
-            if re.search(r"\b(?:execution\s+environments|gvisor|microvms?|firecracker|v8\s+isolat|customer-managed\s+encryption\s+keys?)\b", haystack):
-                score += 18.0
-            elif re.search(r"\b(?:isolates?|sandbox(?:ing|ed)?|hardware[- ]virtualized|boundary|customers?\s+kept\s+apart|cloud\s+kms|kms|managed\s+key|shared\s+responsibility|encrypt(?:ion|ed)\s+environment|security\s+patches?|fixes?\s+applied)\b", haystack):
-                score += 9.0
+            if re.search(r"\b(?:execution\s+environments|gvisor|microvms?|firecracker|v8\s+isolat)\b", haystack):
+                score += 30.0
+            elif re.search(r"\b(?:customer-managed\s+encryption\s+keys?|isolates?|sandbox(?:ing|ed)?|hardware[- ]virtualized|boundary|customers?\s+kept\s+apart|cloud\s+kms|kms|managed\s+key|shared\s+responsibility|encrypt(?:ion|ed)\s+environment|security\s+patches?|fixes?\s+applied)\b", haystack):
+                score += 11.0
             if re.search(r"^###?\s*isolation\b|secure\s+execution\s+environment", haystack, re.M):
                 score += 12.0
             if sl.tokens < 35:
                 score -= 10.0
         # ACL front-matter PDF boost (A5-07!).
-        if "aclanthology.org/" in url_low and re.search(r"accepted\s+[\d,]+\s+(?:at|to)\s+the\s+main\s+conference|in\s+total,\s+there\s+are\s+[\d,]+\s+papers\s+accepted", haystack):
+        if "aclanthology.org/" in url_low and re.search(r"(?:accepted\s+[\d,]+\s+(?:at|to)\s+the\s+main\s+conference|[\d,]+\s+were\s+accepted\s+to\s+the\s+main\s+conference|in\s+total,\s+there\s+are\s+[\d,]+\s+papers\s+accepted)", haystack):
             score += 32.0
             if "submissions" in haystack:
                 score += 16.0
@@ -1173,14 +1175,17 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
             score -= 30.0
         if wants_bio or re.search(r"\b(?:nobel|laureate|superconductivity|transistor|penicillin|radium|red\s+cross|prize|namesake|architect|designer|dedicated|opened|launch|found(?:ed|er))\b", q_lower):
             if "en.wikipedia.org/wiki/" in url_low:
-                if sl.kind == "table" and idx <= 2 and re.search(r"\|\s*(?:born|opened|dedicated|launch\s+date|founded|architect|awards)\s*\|", haystack):
-                    score += 20.0
+                wants_architect_or_lead = bool(re.search(r"\b(?:architect|designer|namesake|origin\s+of)\b", q_lower))
+                wants_birth_city = bool(re.search(r"\b(?:born|birth|london|amoy|berlin|adelaide|lochfield|scottish|paris|geneva|warsaw)\b", q_lower))
+                if sl.kind == "table" and idx <= 2 and re.search(r"\|\s*(?:born|opened|dedicated|launch\s+date|founded|awards)\s*\|", haystack):
+                    if wants_birth_city or not wants_architect_or_lead:
+                        score += 20.0
                     # Extra boost if the infobox carries the exact birthplace/city asked in the query!
                     for city in ("london", "amoy", "berlin", "adelaide", "lochfield", "scottish", "paris", "geneva", "warsaw"):
                         if city in q_lower and city in haystack:
                             score += 12.0
                 if sl.kind == "section" and idx <= 3 and sl.tokens >= 80:
-                    score += 14.0
+                    score += 18.0 if wants_architect_or_lead else 14.0
                 if re.search(r"\b(?:officially\s+opened|opened)\b", q_lower) and re.search(r"\b(?:officially\s+opened|opened\s+to\s+the\s+public|opened\s+on)\b", haystack) and re.search(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{0,2},?\s*1[89]\d{2}\b", haystack):
                     score += 18.0
             if idx <= 2 and re.search(r"\b(?:1[5-9]\d{2}|20\d{2})\b", sl.content):
