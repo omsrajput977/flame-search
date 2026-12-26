@@ -49,3 +49,4 @@ bash run-benchmark.sh
 | v9 | 20 / 55 | 738 | URL-topic boosts, `"as of"` cutoff, disambig/chart demotion (**9/15** on B1, **100% PEPs & RFCs**) |
 | v10 | 24 / 55 | 848 | Legal opinion resolvers + dissent filter, Django LTS ordering, grouped reviews, bio/Nobel lead boosts (**+4**: `A2-15`, `A5-09`, `A7-13`, `H-MH-08`, `H-MH-09`) |
 | v11 | 21 / 55 | 760 | Fixed EDGAR `period_ending`/exhibit sort, Ruby archive, SQLite date-first, IANA XHTML, holding boost (**6/9 B2**: `A2-13`/`14`/`15`, **6/8 B7**: `A7-08`/`16`; `cap_results=1` regressed `A1-19..23`/`A7-13` to ~80t) |
+| v12 | 23 / 55 | 786 | **First-ever passes**: `B9-1`, `A2-10` (Cornell Brown), `A1-22` (2018 WC); recovered `A1-07`/`18`/`25`; `A5-12` → `wrong_order`, `B4-1` → `wrong_text` (**31/55 distinct solved across runs**) |

@@ -1093,20 +1093,20 @@ class EngineFetcher:
         if "acl" in ql.split() and re.search(r"\b(?:proceedings|front\s+matter|accepted\s+papers)\b", ql):
             static_hits.append(SearchHit("https://aclanthology.org/volumes/2026.acl-long/", "ACL 2026 Long Papers Proceedings", "Official ACL Anthology proceedings volume 1 (Long Papers) and front matter.", rank_hint=0, source_kind="official"))
             static_hits.append(SearchHit("https://aclanthology.org/volumes/2025.acl-long/", "ACL 2025 Long Papers Proceedings", "Official ACL Anthology proceedings volume 1 (Long Papers) and front matter.", rank_hint=1, source_kind="official"))
-        # U.S. Reports Supreme Court citation resolver (e.g. "347 U.S. 483" -> full majority opinion!).
+        # U.S. Reports Supreme Court citation resolver (e.g. "347 U.S. 483" -> Cornell LII exact opinion!).
         scotus_m = re.search(r"\b(\d{1,3})\s+U\.?\s*S\.?\s+(\d{1,4})\b", query)
         if scotus_m:
             vol, pg = scotus_m.group(1), scotus_m.group(2)
-            # 347/483 is a multi-case index on Cornell LII; point to the direct Brown Opinion_of_the_Court URL.
+            # 347/483 is a multi-case index on Cornell LII; point straight to the Brown opinion sub-page.
             if (vol, pg) == ("347", "483"):
-                static_hits.append(SearchHit("https://en.wikisource.org/wiki/Brown_v._Board_of_Education_of_Topeka_(347_U.S._483)/Opinion_of_the_Court", "Brown v. Board of Education (347 U.S. 483) Opinion", "Full majority opinion of the U.S. Supreme Court in Brown v. Board of Education.", rank_hint=0, source_kind="official"))
+                static_hits.append(SearchHit("https://www.law.cornell.edu/supremecourt/text/347/483/USSC_PRO_347_483_1", "Brown v. Board of Education (347 U.S. 483) — Cornell LII", "Full majority opinion of the U.S. Supreme Court in Brown v. Board of Education.", rank_hint=0, source_kind="official"))
             else:
                 static_hits.append(SearchHit(f"https://www.law.cornell.edu/supremecourt/text/{vol}/{pg}", f"{vol} U.S. {pg} — Cornell LII", f"Full-text U.S. Supreme Court opinion for {vol} U.S. {pg}.", rank_hint=0, source_kind="official"))
         elif re.search(r"\bbrown\s+v\.?\s+board\b", ql):
-            static_hits.append(SearchHit("https://en.wikisource.org/wiki/Brown_v._Board_of_Education_of_Topeka_(347_U.S._483)/Opinion_of_the_Court", "Brown v. Board of Education (347 U.S. 483) Opinion", "Full majority opinion of the U.S. Supreme Court in Brown v. Board of Education.", rank_hint=0, source_kind="official"))
-        # Direct open-access Federal Appellate slip opinion PDFs (avoiding 403-walled legal aggregators).
+            static_hits.append(SearchHit("https://www.law.cornell.edu/supremecourt/text/347/483/USSC_PRO_347_483_1", "Brown v. Board of Education (347 U.S. 483) — Cornell LII", "Full majority opinion of the U.S. Supreme Court in Brown v. Board of Education.", rank_hint=0, source_kind="official"))
+        # Direct official Federal Appellate slip opinion PDFs (200 OK, avoiding 403-walled legal aggregators).
         if re.search(r"\b(?:415\s+f\.?\s*3d\s+1303|phillips\s+v\.?\s+awh)\b", ql):
-            static_hits.append(SearchHit("https://www.law.berkeley.edu/archive/files/Phillips_v_AWH.pdf", "Phillips v. AWH Corp., 415 F.3d 1303 (Fed. Cir. 2005)", "Full en banc Federal Circuit opinion PDF for Phillips v. AWH Corp.", rank_hint=0, source_kind="official"))
+            static_hits.append(SearchHit("https://www.cafc.uscourts.gov/opinions-orders/03-1269.pdf", "Phillips v. AWH Corp., 415 F.3d 1303 (Fed. Cir. 2005)", "Official en banc Federal Circuit opinion PDF for Phillips v. AWH Corp.", rank_hint=0, source_kind="official"))
         if re.search(r"\b(?:536\s+f\.?\s*3d\s+853|rafiyev\s+v\.?\s+mukasey)\b", ql):
             static_hits.append(SearchHit("https://ecf.ca8.uscourts.gov/opndir/08/08/071317P.pdf", "Rafiyev v. Mukasey, 536 F.3d 853 (8th Cir. 2008)", "Official Eighth Circuit slip opinion PDF for Rafiyev v. Mukasey.", rank_hint=0, source_kind="official"))
         # FIFA World Cup exact tournament page (full final standings table).

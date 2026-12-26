@@ -624,15 +624,9 @@ def parse_html_page(url: str, raw_html: str, *, fallback_date: str | None = None
                 and re.search(r"\b(?:reply|post|comment|message)\b", cls_id, re.I)
                 and child.find(["p", "div"])
             ):
-                # Keep individual forum replies separate (for wants_fix ranking); group product reviews together
-                # so compact review sets aren't dropped behind a 4-slice /inspect cap (prevents lost_real_text!).
-                is_product_review = "review" in cls_id.lower() and not re.search(r"\b(?:reply|post|forum)\b", cls_id, re.I)
-                if is_product_review:
-                    walk(child)
-                else:
-                    flush_text()
-                    walk(child)
-                    flush_text()
+                # Group compact reviews/forum replies together up to TARGET_SECTION_CHARS so neither
+                # product reviews (B3-1) nor 14-reply threads (B4-1) get dropped behind a 4-slice /inspect cap!
+                walk(child)
                 continue
 
             if name in ("p", "blockquote", "pre", "li", "dt", "dd"):
@@ -972,7 +966,7 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
     target_release_ver: str | None = None
     other_release_ver: str | None = None
     if (url_is_release or wants_latest) and re.search(r"\b(?:go|ruby|sqlite)\b", q_lower):
-        ver_re_vf = re.compile(r"\b(?:go|ruby\s+)?(3\.\d+\.0|1\.\d+\.0)\b\s*[\|\(]?(?:\s*released\s*)?(\d{4}-\d{2}-\d{2})", re.I)
+        ver_re_vf = re.compile(r"\b(?:go|ruby\s+)?(3\.\d+\.0|1\.\d+\.0)\b[\|\(\s]*(?:released\s*)?(\d{4}-\d{2}-\d{2})", re.I)
         # Date-first headings like SQLite changes.html: "2025-11-04 (3.51.0)".
         ver_re_df = re.compile(r"\b(\d{4}-\d{2}-\d{2})\s*\(\s*(3\.\d+\.0|1\.\d+\.0)\s*\)")
         only_3x = bool(re.search(r"\b3\.x\b", q_lower))
@@ -1195,9 +1189,16 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
             score += 7.0
         if re.search(r"\b203\b|proxy[- ]transform|route\s+restriction|origin\s+status", q_lower) and re.search(r"\b203\s+non-authoritative\b", sl.title.lower()):
             score += 10.0
-        # Demote short "Related" link-list sections (fixes B3-1 shop product page picking "## Related" over product info).
+        # Demote short "Related" link-list sections (fixes B3-1 shop product page picking "## Related" over Reviews!).
         if sl.kind == "section" and sl.tokens <= 45 and re.match(r"^\s*#*\s*related\b", sl.content, re.I):
-            score -= 6.0
+            score -= 16.0
+        # Boost sections whose markdown sub-heading matches a non-trivial query word (e.g. "## Reviews" for "customer reviews").
+        if sl.kind == "section":
+            hm = re.match(r"^\s*#{1,4}\s+([^\n]{2,80})", sl.content)
+            if hm:
+                h_toks = [w for w in _tokenize(hm.group(1)) if len(w) > 3]
+                if h_toks and any(w in q_tokens for w in h_toks):
+                    score += 7.5
 
         # Strongly penalize doc-site breadcrumb/nav header stubs (fixes AWS Lambda & Cloud Run sec-1!).
         if sl.kind == "section" and (
@@ -1218,6 +1219,25 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
         scored.append((score, -sl.tokens, -idx, sl))
 
         # Synthesize compact verbatim row-filtered slice for large matching data tables!
+        if sl.kind == "table" and target_release_ver and re.search(rf"\b{re.escape(target_release_ver)}\b", sl.content):
+            lines = sl.content.splitlines()
+            sep_idx = next((i for i, ln in enumerate(lines) if re.match(r"^\|\s*---", ln)), None)
+            if sep_idx is not None:
+                data_rows = lines[sep_idx + 1 :]
+                matched_idx = [i for i, r in enumerate(data_rows) if re.search(rf"\b{re.escape(target_release_ver)}\b", r)]
+                if matched_idx:
+                    r_spec = ",".join(str(i) for i in matched_idx[:3])
+                    body = "\n".join(lines[: sep_idx + 1] + [data_rows[i] for i in matched_idx[:3]])
+                    filt_rel = Slice(
+                        slice_id=f"{sl.slice_id}-r{r_spec}",
+                        kind="table",
+                        title=f"{sl.title[:96]} [{target_release_ver}]",
+                        content=body,
+                        tokens=estimate_tokens(body),
+                        date=sl.date,
+                        warnings=sl.warnings,
+                    )
+                    scored.append((score + 32.0, -filt_rel.tokens, -idx, filt_rel))
         if sl.kind == "table" and (wants_table or wants_financial or wants_medals or wants_standings or wants_state_pop or wants_pep_ver):
             filtered, match_strength = _build_filtered_table_slice(sl, query)
             if filtered is not None and match_strength >= 2 and score > 0:
