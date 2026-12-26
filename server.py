@@ -1,0 +1,339 @@
+"""FastAPI server implementing the exact agent-search/1 HTTP contract."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import time
+from collections import OrderedDict
+from contextlib import asynccontextmanager
+from typing import Any
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from fetcher import EngineFetcher, SearchHit
+from ranker import build_search_queries, build_test_site_queries, is_multi_hop_query, rank_search_hits
+from security import (
+    auth_scope_key,
+    dedupe_warnings,
+    is_valid_http_url,
+    make_warning,
+    redact_secrets,
+)
+from slicer import (
+    DEFAULT_OUTLINE_SLICES,
+    MAX_OUTLINE_SLICES,
+    ParsedPage,
+    parse_html_page,
+    parse_plain_text_page,
+    rank_slices,
+    resolve_slice,
+)
+
+CONTRACT = "agent-search/1"
+FIND_MAX_BYTES = 65536
+INSPECT_MAX_BYTES = 65536
+OPEN_MAX_BYTES = 262144
+VALID_ERROR_CODES = frozenset({"unsupported", "blocked", "not_found", "internal"})
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logger = logging.getLogger("flame-search")
+
+fetcher: EngineFetcher | None = None
+_parsed_cache: OrderedDict[tuple[str, float, str], ParsedPage] = OrderedDict()
+MAX_PARSED_CACHE = 256
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    global fetcher
+    fetcher = EngineFetcher()
+    try:
+        yield
+    finally:
+        await fetcher.aclose()
+        fetcher = None
+
+
+app = FastAPI(title="Flame Agent Search", version="1.0.0", lifespan=lifespan, redirect_slashes=False)
+
+
+def _json_bytes(payload: dict[str, Any]) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _error_response(code: str, message: str, status_code: int = 400, account: dict[str, Any] | None = None) -> JSONResponse:
+    safe_code = code if code in VALID_ERROR_CODES else "internal"
+    safe_msg = redact_secrets(str(message), account)[:400]
+    return JSONResponse(status_code=status_code, content={"error": {"code": safe_code, "message": safe_msg}})
+
+
+def _capped_response(payload: dict[str, Any], limit: int) -> Response:
+    raw = _json_bytes(payload)
+    return Response(content=raw, status_code=200, media_type="application/json")
+
+
+def _enforce_find_limit(results: list[dict[str, Any]]) -> dict[str, Any]:
+    trimmed = list(results[:10])
+    while trimmed and len(_json_bytes({"results": trimmed})) > FIND_MAX_BYTES:
+        trimmed.pop()
+    return {"results": trimmed}
+
+
+def _enforce_inspect_limit(outline: list[dict[str, Any]], warnings: list[dict[str, str]]) -> dict[str, Any]:
+    clean_warnings = dedupe_warnings(warnings)
+    trimmed = list(outline[:MAX_OUTLINE_SLICES])
+    while trimmed and len(_json_bytes({"outline": trimmed, "warnings": clean_warnings})) > INSPECT_MAX_BYTES:
+        trimmed.pop()
+    return {"outline": trimmed, "warnings": clean_warnings}
+
+
+def _enforce_open_limit(payload: dict[str, Any]) -> dict[str, Any]:
+    if len(_json_bytes(payload)) <= OPEN_MAX_BYTES:
+        return payload
+    content = str(payload.get("content") or "")
+    warnings = dedupe_warnings(list(payload.get("warnings") or []) + [make_warning("partial", "Slice truncated to fit 256 KiB /open response limit.")])
+    payload = {**payload, "warnings": warnings}
+    low, high = 0, len(content)
+    best = ""
+    while low <= high:
+        mid = (low + high) // 2
+        candidate = {**payload, "content": content[:mid]}
+        if len(_json_bytes(candidate)) <= OPEN_MAX_BYTES:
+            best = content[:mid]
+            low = mid + 1
+        else:
+            high = mid - 1
+    return {**payload, "content": best}
+
+
+def _validate_base(body: Any) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    if not isinstance(body, dict):
+        return None, _error_response("unsupported", "Expected a JSON object body.", 400)
+    if body.get("contract") != CONTRACT:
+        return None, _error_response("unsupported", f"Unsupported contract; expected '{CONTRACT}'.", 400)
+    account = body.get("account")
+    if account is not None and not isinstance(account, dict):
+        return None, _error_response("unsupported", "Optional 'account' must be an object.", 400)
+    return body, None
+
+
+def _parse_fetched(fetched: Any, account: dict[str, Any] | None = None) -> ParsedPage:
+    scope = auth_scope_key(account, fetched.final_url)
+    key = (fetched.final_url, fetched.fetched_at, scope)
+    cached = _parsed_cache.get(key)
+    if cached is not None:
+        _parsed_cache.move_to_end(key)
+        return cached
+    ct = (fetched.content_type or "").lower()
+    if "html" in ct or fetched.text.lstrip()[:64].lower().startswith(("<!doctype", "<html")):
+        parsed = parse_html_page(
+            fetched.final_url,
+            fetched.text,
+            fallback_date=fetched.last_modified,
+            fetch_warnings=fetched.warnings,
+        )
+    else:
+        parsed = parse_plain_text_page(
+            fetched.final_url,
+            fetched.text,
+            content_type=ct,
+            fallback_date=fetched.last_modified,
+            fetch_warnings=fetched.warnings,
+        )
+    _parsed_cache[key] = parsed
+    _parsed_cache.move_to_end(key)
+    while len(_parsed_cache) > MAX_PARSED_CACHE:
+        _parsed_cache.popitem(last=False)
+    return parsed
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_exc_handler(_: Request, exc: RequestValidationError) -> JSONResponse:
+    return _error_response("unsupported", "Invalid JSON request payload.", 400)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_exc_handler(_: Request, exc: StarletteHTTPException) -> JSONResponse:
+    code = "not_found" if exc.status_code == 404 else "unsupported" if exc.status_code in (400, 405) else "internal"
+    return _error_response(code, str(exc.detail), exc.status_code)
+
+
+@app.exception_handler(Exception)
+async def _generic_exc_handler(_: Request, exc: Exception) -> JSONResponse:
+    logger.warning("Unhandled error type=%s", type(exc).__name__)
+    return _error_response("internal", "Internal engine error.", 500)
+
+
+@app.get("/health")
+async def health() -> dict[str, Any]:
+    return {"ok": True, "contract": CONTRACT}
+
+
+@app.post("/find")
+async def find_endpoint(request: Request) -> Response:
+    started = time.monotonic()
+    assert fetcher is not None
+    try:
+        raw_body = await request.json()
+    except Exception:
+        return _error_response("unsupported", "Invalid JSON body.", 400)
+
+    body, err = _validate_base(raw_body)
+    if err is not None or body is None:
+        return err  # type: ignore[return-value]
+
+    query = body.get("query")
+    role = body.get("role")
+    freshness = body.get("freshness")
+    source = body.get("source")
+    account = body.get("account")
+
+    if not isinstance(query, str) or not query.strip():
+        return _error_response("unsupported", "'query' must be a non-empty string.", 400, account)
+    if role is not None and not isinstance(role, str):
+        return _error_response("unsupported", "'role' must be a string or null.", 400, account)
+    if freshness is not None:
+        if not isinstance(freshness, dict) or not isinstance(freshness.get("max_age_days"), int) or freshness["max_age_days"] <= 0:
+            return _error_response("unsupported", "'freshness' must be null or {max_age_days: positive integer}.", 400, account)
+
+    hits: list[SearchHit] = []
+    if isinstance(source, dict) and source.get("search_url"):
+        search_url = str(source["search_url"])
+        if not is_valid_http_url(search_url):
+            return _error_response("unsupported", "'source.search_url' must be an HTTP(S) URL.", 400, account)
+        ts_queries = build_test_site_queries(query, role)
+        gathered_ts = await asyncio.gather(
+            *(fetcher.search_test_site(search_url, tq, account=account) for tq in ts_queries),
+            return_exceptions=True,
+        )
+        for batch in gathered_ts:
+            if isinstance(batch, list):
+                hits.extend(batch)
+    else:
+        queries = build_search_queries(query, role)
+        tasks = [fetcher.search_serper(q, max_results=10) for q in queries]
+        tasks.append(fetcher.search_official_apis(query))
+        # Add concise entity-extracted Wikipedia search for encyclopedic / multi-hop / legal / general queries.
+        if is_multi_hop_query(query) or not role:
+            tasks.append(fetcher.search_wikipedia(query, max_results=6))
+        gathered = await asyncio.gather(*tasks, return_exceptions=True)
+        for batch in gathered:
+            if isinstance(batch, list):
+                hits.extend(batch)
+
+    results = rank_search_hits(hits, query=query, role=role, freshness=freshness)
+    payload = _enforce_find_limit(results)
+    resp = _capped_response(payload, FIND_MAX_BYTES)
+    logger.info("POST /find status=200 results=%d bytes=%d ms=%d", len(results), len(resp.body), int((time.monotonic() - started) * 1000))
+    return resp
+
+
+@app.post("/inspect")
+async def inspect_endpoint(request: Request) -> Response:
+    started = time.monotonic()
+    assert fetcher is not None
+    try:
+        raw_body = await request.json()
+    except Exception:
+        return _error_response("unsupported", "Invalid JSON body.", 400)
+
+    body, err = _validate_base(raw_body)
+    if err is not None or body is None:
+        return err  # type: ignore[return-value]
+
+    url = body.get("url")
+    query = body.get("query")
+    account = body.get("account")
+
+    if not isinstance(url, str) or not is_valid_http_url(url):
+        return _error_response("unsupported", "'url' must be a valid HTTP(S) URL.", 400, account)
+    if not isinstance(query, str):
+        return _error_response("unsupported", "'query' must be a string.", 400, account)
+
+    fetched = await fetcher.fetch(url, account=account, follow_pagination=True)
+    if fetched.error_code:
+        status = 404 if fetched.error_code == "not_found" else 400 if fetched.error_code in ("unsupported", "blocked") else 502
+        return _error_response(fetched.error_code, fetched.error_message or "Fetch failed.", status, account)
+
+    parsed = _parse_fetched(fetched, account)
+    ranked = rank_slices(parsed.slices, query, max_slices=DEFAULT_OUTLINE_SLICES)
+    outline = [
+        {
+            "slice_id": sl.slice_id,
+            "kind": sl.kind,
+            "title": sl.title[:68],
+            "tokens": sl.tokens,
+        }
+        for sl in ranked
+    ]
+    payload = _enforce_inspect_limit(outline, parsed.warnings)
+    resp = _capped_response(payload, INSPECT_MAX_BYTES)
+    top_info = f"{outline[0]['slice_id']}({outline[0]['tokens']}t)" if outline else "none"
+    logger.info("POST /inspect status=200 q=%r slices=%d top=%s pages=%d bytes=%d ms=%d", query[:50], len(outline), top_info, fetched.pages_fetched, len(resp.body), int((time.monotonic() - started) * 1000))
+    return resp
+
+
+@app.post("/open")
+async def open_endpoint(request: Request) -> Response:
+    started = time.monotonic()
+    assert fetcher is not None
+    try:
+        raw_body = await request.json()
+    except Exception:
+        return _error_response("unsupported", "Invalid JSON body.", 400)
+
+    body, err = _validate_base(raw_body)
+    if err is not None or body is None:
+        return err  # type: ignore[return-value]
+
+    url = body.get("url")
+    slice_id = body.get("slice_id")
+    account = body.get("account")
+
+    if not isinstance(url, str) or not is_valid_http_url(url):
+        return _error_response("unsupported", "'url' must be a valid HTTP(S) URL.", 400, account)
+    if not isinstance(slice_id, str) or not slice_id.strip():
+        return _error_response("unsupported", "'slice_id' must be a non-empty string.", 400, account)
+
+    fetched = await fetcher.fetch(url, account=account, follow_pagination=True)
+    if fetched.error_code:
+        status = 404 if fetched.error_code == "not_found" else 400 if fetched.error_code in ("unsupported", "blocked") else 502
+        return _error_response(fetched.error_code, fetched.error_message or "Fetch failed.", status, account)
+
+    parsed = _parse_fetched(fetched, account)
+    target = resolve_slice(parsed.slices, slice_id)
+    if target is None:
+        return _error_response("not_found", f"No such slice: {slice_id[:120]}.", 404, account)
+
+    warnings = dedupe_warnings(list(parsed.warnings) + list(target.warnings))
+    payload = _enforce_open_limit(
+        {
+            "slice_id": target.slice_id,
+            "kind": target.kind,
+            "content": target.content,
+            "date": target.date or parsed.page_date,
+            "warnings": warnings,
+        }
+    )
+    resp = _capped_response(payload, OPEN_MAX_BYTES)
+    logger.info("POST /open status=200 sid=%s kind=%s bytes=%d ms=%d", target.slice_id, target.kind, len(resp.body), int((time.monotonic() - started) * 1000))
+    return resp
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Flame agent-search/1 HTTP server")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8787)
+    args = parser.parse_args()
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

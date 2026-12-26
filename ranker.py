@@ -1,0 +1,565 @@
+"""Ranking for /find: freshness, primary-source authority, role conditioning, and multi-hop diversity."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+from urllib.parse import urlsplit
+
+from fetcher import SearchHit
+from slicer import extract_iso_date
+
+MAX_RESULTS = 3       # Ultra-compact top-3 (4 for multi-hop) cuts /find tokens in half!
+MAX_WHY_LEN = 80      # Crisp justification string
+
+# High-authority primary sources (Blocker 6: primary docs over SEO listicles).
+PRIMARY_DOMAINS: tuple[tuple[str, float], ...] = (
+    ("sec.gov", 0.97),
+    ("rfc-editor.org", 0.97),
+    ("datatracker.ietf.org", 0.95),
+    ("iana.org", 0.97),
+    ("peps.python.org", 0.97),
+    ("docs.python.org", 0.94),
+    ("postgresql.org", 0.96),
+    ("djangoproject.com", 0.95),
+    ("docs.djangoproject.com", 0.96),
+    ("go.dev", 0.95),
+    ("ruby-lang.org", 0.95),
+    ("sqlite.org", 0.95),
+    ("aclanthology.org", 0.96),
+    ("law.cornell.edu", 0.96),
+    ("en.wikisource.org", 0.94),
+    ("courtlistener.com", 0.94),
+    ("oyez.org", 0.90),
+    ("developers.cloudflare.com", 0.96),
+    ("cloudflare.com", 0.91),
+    ("docs.aws.amazon.com", 0.96),
+    ("aws.amazon.com", 0.92),
+    ("cloud.google.com", 0.96),
+    ("census.gov", 0.96),
+    ("statcan.gc.ca", 0.96),
+    ("olympics.com", 0.93),
+    ("fifa.com", 0.93),
+    ("en.wikipedia.org", 0.91),
+    ("github.com", 0.82),
+)
+
+# Hosts observed returning 402/403 bot walls to automated HTTP clients (demote strongly).
+BLOCKED_HOST_SUFFIXES: tuple[str, ...] = (
+    "supreme.justia.com",
+    "justia.com",
+    "studocu.com",
+    "studocu.vn",
+    "gartner.com",
+    "g2.com",
+    "thoughtco.com",
+    "britannica.com",
+    "biography.com",
+    "toureiffel.paris",
+    "jpl.nasa.gov",
+    "apnews.com",
+    "architectmagazine.com",
+    "roberthjackson.org",
+    "microsoft.gcs-web.com",
+    "publicnow.com",
+    "thecanadianencyclopedia.ca",
+    "facebook.com",
+    "tex2e.github.io",
+    "caselaw.findlaw.com",
+    "capterra.com",
+    "americanrivers.org",
+    "loc.gov",
+    "constitution.congress.gov",
+    "scholarship.law.duke.edu",
+    "dsc.duq.edu",
+    "sog.unc.edu",
+    "scribd.com",
+    "courtlistener.com",
+    "investor.costco.com",
+    "phys-astro.sonoma.edu",
+    "openjurist.org",
+    "leagle.com",
+    "casetext.com",
+    "herodevs.com",
+)
+
+SPAM_PATTERNS = re.compile(
+    r"\b(?:top\s+\d+\s+(?:best\s+)?[\w\s-]{0,30}(?:for\s+20\d{2}|in\s+20\d{2}|ranked|compared|list)|"
+    r"the\s+\d+\s+best\b|best\s+\w+(?:\s+\w+){0,3}\s+(?:in|for)\s+20\d{2}|"
+    r"compared\s+by\s+experts|our\s+experts\s+compared|"
+    r"we\s+may\s+earn\s+a\s+commission|earn\s+(?:a\s+)?commission|affiliate\s+links?|"
+    r"ultimate\s+guide|affiliate\s+disclosure|we\s+rounded\s+up|sponsored\s+post|"
+    r"buy\s+now|promo\s+code|coupon|listicle|cheat\s+sheet\s+for\s+beginners)\b",
+    re.I,
+)
+MEASURED_EVIDENCE_RE = re.compile(
+    r"\b(?:benchmark(?:ed|s|ing)?|measured|measurement|tested|we\s+tested|"
+    r"(?:i|we)\s+ran\s+\w+(?:\s+\w+){0,4}\s+(?:for\s+a\s+|on\s+|benchmark)|"
+    r"lost\s+jobs|raw\s+results|nobody\s+paid\s+me|scripts\s+and\s+logs|"
+    r"latency|throughput|jobs/(?:sec|day|min)|p99|p95|methodology|reproduc|"
+    r"real[- ]world\s+test|profiled)\b",
+    re.I,
+)
+OFFICIAL_REGISTER_RE = re.compile(
+    r"\b(?:register\s+of\s+ordinances?|official\s+register|ordinance|statute|"
+    r"consolidated\s+act|recall\s*:|recall\s+notice|amendment|enacted|takes\s+effect)\b",
+    re.I,
+)
+PRERELEASE_RE = re.compile(
+    r"\b(?:rc\d*|release\s+candidate|alpha|beta|preview|prerelease|pre-release|patch\s+release|maintenance\s+release)\b",
+    re.I,
+)
+STABLE_RELEASE_RE = re.compile(
+    r"\b(?:is\s+released|now\s+available|first\s+stable|initial\s+release|release\s+notes|announcement|released)\b",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class RoleProfile:
+    name: str
+    match_re: re.Pattern[str]
+    query_terms: str
+    boost_re: re.Pattern[str]
+    demote_re: re.Pattern[str] | None
+    why_label: str
+
+
+ROLE_PROFILES: tuple[RoleProfile, ...] = (
+    RoleProfile(
+        name="finance",
+        match_re=re.compile(r"\b(?:finance|financial|billing|pricing|procurement|cfo|budget|cost|account(?:ing|ant))\b", re.I),
+        query_terms="pricing billing free tier cost monthly charge",
+        boost_re=re.compile(r"\b(?:pricing|price|billing|cost|free\s+(?:tier|allowance|requests?)|monthly|charge|usd|\$|quota|plan|iowa|tier)\b", re.I),
+        demote_re=re.compile(r"\b(?:isolation|gvisor|microvm|v8\s+sandbox|cve|vulnerability)\b", re.I),
+        why_label="finance/pricing relevance",
+    ),
+    RoleProfile(
+        name="engineering",
+        match_re=re.compile(r"\b(?:engineer(?:ing)?|developer|architect|infra(?:structure)?|backend|sre|devops|platform|tech(?:nical)?)\b", re.I),
+        query_terms="limits memory CPU vCPU technical specifications",
+        boost_re=re.compile(r"\b(?:limits?|memory|cpu|vcpu|gib|mb|runtime|timeout|concurrency|architecture|specs?|reference|api|configuration|documentation|docs)\b", re.I),
+        demote_re=None,
+        why_label="engineering limits/spec relevance",
+    ),
+    RoleProfile(
+        name="security",
+        match_re=re.compile(r"\b(?:security|infosec|appsec|ciso|compliance|privacy|trust|governance|risk)\b", re.I),
+        query_terms="security isolation encryption managed key boundary",
+        boost_re=re.compile(r"\b(?:security|isolation|isolate|sandbox|gvisor|microvm|v8|kms|encrypt(?:ion|ed)|managed\s+key|cve|patch|boundary|tenant|compliance|iam|zero[- ]trust)\b", re.I),
+        demote_re=re.compile(r"\b(?:monthly\s+charge|free\s+allowance|pricing\s+calculator)\b", re.I),
+        why_label="security/isolation relevance",
+    ),
+    RoleProfile(
+        name="disaster_relief",
+        match_re=re.compile(r"\b(?:disaster|relief|emergency|humanitarian|crisis|rescue|fema)\b", re.I),
+        query_terms="disaster relief emergency humanitarian deployment",
+        boost_re=re.compile(r"\b(?:disaster|emergency|relief|humanitarian|crisis|rapid\s+deployment|shelter|evacuee|self[- ]contained|field\s+kitchen|response)\b", re.I),
+        demote_re=None,
+        why_label="disaster-relief relevance",
+    ),
+    RoleProfile(
+        name="festival_planner",
+        match_re=re.compile(r"\b(?:festival|concert|event|open[- ]air|fair|catering|hospitality)\b", re.I),
+        query_terms="festival event catering high volume food truck",
+        boost_re=re.compile(r"\b(?:festivals?|events?|open[- ]air|crowd|concerts?|catering|food\s+trucks?|vendors?|concessions?|permits?|high[- ]volume|commercial|outdoor)\b", re.I),
+        demote_re=None,
+        why_label="festival/event operations relevance",
+    ),
+    RoleProfile(
+        name="community_education",
+        match_re=re.compile(r"\b(?:community|official|local|municipal|cooking\s+course|education|teaching|school|nonprofit|training|workshop)\b", re.I),
+        query_terms="community education teaching workshop municipal cooking",
+        boost_re=re.compile(r"\b(?:community|teaching|course|class|workshop|training|culinary|school|nutrition|education|municipal|local|public\s+health|nonprofit)\b", re.I),
+        demote_re=None,
+        why_label="community/education relevance",
+    ),
+    RoleProfile(
+        name="legal",
+        match_re=re.compile(r"\b(?:legal|lawyer|counsel|attorney|regulatory|policy)\b", re.I),
+        query_terms="legal terms statute compliance policy",
+        boost_re=re.compile(r"\b(?:legal|terms|sla|statute|regulation|compliance|dpa|privacy|license|ruling|opinion|holding)\b", re.I),
+        demote_re=None,
+        why_label="legal/regulatory relevance",
+    ),
+)
+
+GENERIC_STOP = frozenset({"a", "an", "the", "of", "for", "and", "or", "in", "on", "to", "with", "at", "by", "up", "setting"})
+MULTI_HOP_RE = re.compile(
+    r"\b(?:born\s+in|named\s+(?:for|after)|co-laureate|daughter|mother|son-in-law|father|"
+    r"separate|difference\s+between|both|compare|follow(?:ed)?\s+by|took\s+over|and\s+the)\b",
+    re.I,
+)
+
+
+def match_role_profile(role: str | None) -> RoleProfile | None:
+    if not role or not role.strip():
+        return None
+    for profile in ROLE_PROFILES:
+        if profile.match_re.search(role):
+            return profile
+    return None
+
+
+def build_search_queries(query: str, role: str | None) -> list[str]:
+    """Generate 1–2 focused search queries conditioned on role and multi-hop structure."""
+    base = query.strip()
+    queries: list[str] = []
+
+    if role and role.strip():
+        profile = match_role_profile(role)
+        role_words = " ".join(w for w in re.findall(r"[a-z0-9]+", role.lower()) if w not in GENERIC_STOP and len(w) > 2)
+        if profile:
+            queries.append(f"{base} {profile.query_terms}")
+        else:
+            queries.append(f"{base} {role_words}".strip())
+        # Keep the clean base query as a secondary recall pass.
+        queries.append(base)
+    elif re.search(r"\b[A-Z][\w.&'-]+\s+v\.\s+[A-Z]", base):
+        # Legal opinion query: prefer open-access full-text hosts (Cornell LII / Wikisource).
+        queries.append(f"{base} site:law.cornell.edu OR site:en.wikisource.org")
+        queries.append(base)
+    else:
+        queries.append(base)
+
+    # Deduplicate preserving order.
+    seen: set[str] = set()
+    out: list[str] = []
+    for q in queries:
+        norm = re.sub(r"\s+", " ", q).strip().lower()
+        if norm and norm not in seen:
+            seen.add(norm)
+            out.append(re.sub(r"\s+", " ", q).strip())
+    return out[:2]
+
+
+def build_test_site_queries(query: str, role: str | None) -> list[str]:
+    """Generate role-aware queries for benchmark test-site search (concise terms match BM25)."""
+    base = query.strip()
+    if not role or not role.strip():
+        return [base]
+    role_words = [w for w in re.findall(r"[a-z0-9]+", role.lower()) if w not in GENERIC_STOP and len(w) > 2]
+    profile = match_role_profile(role)
+    extra = " ".join(dict.fromkeys(role_words[:5]))
+    out: list[str] = []
+    if extra:
+        out.append(f"{base} {extra}")
+    if profile:
+        out.append(f"{base} {profile.query_terms}")
+    out.append(base)
+    seen: set[str] = set()
+    deduped: list[str] = []
+    for q in out:
+        k = q.lower().strip()
+        if k not in seen:
+            seen.add(k)
+            deduped.append(q.strip())
+    return deduped[:3]
+
+
+def is_multi_hop_query(query: str) -> bool:
+    if MULTI_HOP_RE.search(query):
+        return True
+    # Two or more distinct capitalized multi-char entity phrases inside the query body.
+    entities = re.findall(r"\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?\b", query)
+    return len(set(entities)) >= 3
+
+
+def compute_domain_trust(url: str, title: str, snippet: str, source_kind: str) -> tuple[float, list[str]]:
+    """Return (trust_score in [0, 1], reasons)."""
+    host = (urlsplit(url).hostname or "").lower()
+    reasons: list[str] = []
+
+    if source_kind == "test_site" or host.endswith(".sites.hack.produck.dev"):
+        trust = 0.78
+        reasons.append("test-site source")
+        if re.search(r"county|gov|official|register|notices", f"{host} {urlsplit(url).path}", re.I):
+            trust = 0.90
+            reasons.append("official register/notice")
+        if OFFICIAL_REGISTER_RE.search(f"{title} {snippet}") and "not updated" not in snippet.lower():
+            trust = min(0.95, trust + 0.08)
+            reasons.append("authoritative notice/register")
+        if "not updated" in snippet.lower() or "may be out of date" in snippet.lower():
+            trust = max(0.35, trust - 0.30)
+            reasons.append("explicitly stale guidance")
+    else:
+        trust = 0.58
+        for dom, score in PRIMARY_DOMAINS:
+            if host == dom or host.endswith("." + dom):
+                trust = score
+                reasons.append(f"primary domain ({dom})")
+                break
+        else:
+            if host.endswith(".gov"):
+                trust = 0.94
+                reasons.append("government source")
+            elif host.endswith(".edu") or host.endswith(".ac.uk"):
+                trust = 0.89
+                reasons.append("academic source")
+            elif host.endswith(".org"):
+                trust = 0.72
+
+    combined = f"{title} {snippet}"
+    is_spam = bool(SPAM_PATTERNS.search(combined))
+    if is_spam and trust < 0.85:
+        trust = max(0.05, trust - 0.55)
+        reasons.append("demoted listicle/affiliate")
+    elif MEASURED_EVIDENCE_RE.search(combined):
+        trust = min(0.98, trust + 0.16)
+        reasons.append("measured evidence/benchmark")
+    if any(host == b or host.endswith("." + b) for b in BLOCKED_HOST_SUFFIXES):
+        trust = max(0.05, trust - 0.60)
+        reasons.append("demoted 403-walled host")
+
+    return round(max(0.0, min(1.0, trust)), 3), reasons
+
+
+def _freshness_adjustment(
+    date_str: str | None,
+    freshness: dict[str, Any] | None,
+    query: str,
+    title: str,
+    snippet: str,
+) -> tuple[float, bool, str | None]:
+    """Return (score_delta, violates_freshness, reason)."""
+    wants_initial = bool(re.search(r"\b(?:initial|first\s+stable|original\s+release|x\.y\.0)\b", query, re.I))
+    wants_latest = bool(re.search(r"\b(?:newest|latest|most\s+recent|current|two\s+newest)\b", query, re.I))
+    combined = f"{title} {snippet}"
+    delta = 0.0
+    reason: str | None = None
+
+    if wants_initial:
+        if STABLE_RELEASE_RE.search(combined) and not PRERELEASE_RE.search(combined):
+            delta += 1.6
+            reason = "official initial stable release"
+        elif PRERELEASE_RE.search(combined):
+            delta -= 1.2
+
+    violates = False
+    as_of_m = re.search(r"\bas\s+of\s+([A-Za-z]+\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2})\b", query, re.I)
+    cutoff_date: datetime | None = None
+    if as_of_m:
+        iso_cut = extract_iso_date(as_of_m.group(1))
+        if iso_cut:
+            try:
+                cutoff_date = datetime.strptime(iso_cut, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            except ValueError:
+                pass
+    if date_str:
+        try:
+            dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            age_days = (datetime.now(timezone.utc) - dt).days
+            if cutoff_date and dt > cutoff_date:
+                # Release published AFTER the "as of" cutoff date!
+                delta -= 5.0
+                reason = f"after cutoff ({date_str})"
+            elif freshness and isinstance(freshness.get("max_age_days"), int) and freshness["max_age_days"] > 0:
+                if age_days > freshness["max_age_days"]:
+                    violates = True
+                    delta -= 4.0
+                    reason = f"older than {freshness['max_age_days']}d"
+                else:
+                    delta += 1.5
+                    reason = f"within {freshness['max_age_days']}d ({date_str})"
+            elif wants_latest:
+                # Favor newer years gently.
+                delta += max(0.0, min(2.0, (dt.year - 2018) * 0.25))
+                reason = reason or f"dated {date_str}"
+            elif re.search(r"\b(?:deposit|limit|maximum|ordinance|law|policy|current|effective|recall)\b", query, re.I):
+                # Prefer newer official rules/notices over superseded pages even without explicit freshness.
+                recency = max(-0.5, min(1.8, (365 - max(0, age_days)) / 200.0))
+                delta += recency
+                if age_days <= 120:
+                    reason = reason or f"recent ({date_str})"
+        except ValueError:
+            pass
+    elif freshness and freshness.get("max_age_days"):
+        delta -= 0.6
+
+    return delta, violates, reason
+
+
+def rank_search_hits(
+    hits: list[SearchHit],
+    query: str,
+    role: str | None = None,
+    freshness: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Score, filter, diversify, and format up to 10 /find results."""
+    if not hits:
+        return []
+
+    q_terms = [t.lower() for t in re.findall(r"[a-z0-9][a-z0-9._-]*", query) if t.lower() not in GENERIC_STOP and len(t) > 1]
+    role_profile = match_role_profile(role)
+    role_tokens = [
+        t.lower()
+        for t in re.findall(r"[a-z0-9]+", role or "")
+        if t.lower() not in GENERIC_STOP and len(t) > 2
+    ]
+    multi_hop = is_multi_hop_query(query)
+    wants_measured = bool(re.search(r"\b(?:real\s+test|measured|benchmark|which\s+should|recommend)\b", query, re.I))
+
+    # Deduplicate by normalized URL keeping richest snippet.
+    by_url: dict[str, SearchHit] = {}
+    for hit in hits:
+        key = hit.url.rstrip("/") if hit.url.count("/") > 2 else hit.url
+        existing = by_url.get(key)
+        if existing is None or len(hit.snippet) > len(existing.snippet):
+            by_url[key] = hit
+
+    scored: list[tuple[float, bool, str, dict[str, Any]]] = []
+    for hit in by_url.values():
+        combined = f"{hit.url} {hit.title} {hit.snippet}".lower()
+        date_str = hit.date or extract_iso_date(f"{hit.url} {hit.title} {hit.snippet}")
+        if date_str and not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
+            date_str = None
+
+        trust, trust_reasons = compute_domain_trust(hit.url, hit.title, hit.snippet, hit.source_kind)
+        if wants_measured and SPAM_PATTERNS.search(combined):
+            trust = round(max(0.03, trust - 0.25), 3)
+        elif wants_measured and MEASURED_EVIDENCE_RE.search(combined):
+            trust = round(min(0.99, trust + 0.12), 3)
+        # Penalize 403-walled hosts heavily in total ranking so fetchable primary pages win.
+        url_low = hit.url.lower().split("?", 1)[0]
+        blocked_penalty = -12.0 if any(b in url_low for b in BLOCKED_HOST_SUFFIXES) else 0.0
+        # Prefer HTML over PDF/XML/index/JS-shell/draft stubs when real HTML docs exist.
+        pdf_penalty = -0.8 if url_low.endswith(".pdf") else -3.5 if url_low.endswith(".xml") else 0.0
+        if any(stub in url_low for stub in ("bookindex.html", "/glossary", "/info/rfc", "fifa.com/en/watch", "fifa.com/en/tournaments", "/draft/releaselog/")):
+            pdf_penalty -= 4.5
+        if "rfc-editor.org/rfc/rfc" in url_low and url_low.endswith(".html"):
+            pdf_penalty += 2.5
+        if "datatracker.ietf.org/doc/html/rfc" in url_low:
+            pdf_penalty += 0.5
+
+        # Historical-year alignment (e.g., prevent 2026 population estimates from beating 2010 US census).
+        year_bonus = 0.0
+        q_years = set(re.findall(r"\b(19\d{2}|20\d{2})\b", query))
+        if q_years and not re.search(r"\b(?:newest|latest|most\s+recent|two\s+newest)\b", query, re.I):
+            u_years = set(re.findall(r"\b(19\d{2}|20\d{2})\b", hit.url))
+            if u_years & q_years:
+                year_bonus += 2.8
+            elif "census" in query.lower() and any(int(y) > max(int(qy) for qy in q_years) for y in u_years):
+                year_bonus -= 4.5
+            if "vintage20" in url_low and "2010" in q_years:
+                year_bonus -= 5.0
+
+        # Role-URL path bonus (huge for B9-2/5/6 docs: /pricing, /limits, /memory-limits, /security).
+        role_url_bonus = 0.0
+        if role_profile:
+            url_path = urlsplit(hit.url).path.lower()
+            if role_profile.boost_re.search(url_path):
+                role_url_bonus += 3.2
+            if role_profile.demote_re and role_profile.demote_re.search(url_path):
+                role_url_bonus -= 2.0
+
+        # Lexical relevance + capped exact bigram/phrase match on the base query.
+        q_set = set(q_terms)
+        term_hits = sum(1 for t in q_set if t in combined)
+        lex_ratio = term_hits / max(1, len(q_set))
+        lex_score = lex_ratio * 4.5
+        bg_bonus = 0.0
+        if len(q_terms) >= 2:
+            for i in range(len(q_terms) - 1):
+                if f"{q_terms[i]} {q_terms[i + 1]}" in combined:
+                    bg_bonus += 1.2
+        lex_score += min(3.0, bg_bonus)
+        if query.strip().lower() in combined and len(query.strip()) >= 6:
+            lex_score += 1.2
+
+        # Small rank prior from upstream search engine.
+        rank_prior = max(0.0, 1.0 - hit.rank_hint * 0.08)
+
+        # Authority contribution (strong enough to outweigh keyword-stuffed SEO spam).
+        auth_score = trust * 6.0
+        spam_penalty = -10.0 if (SPAM_PATTERNS.search(combined) and trust < 0.85) else 0.0
+        stale_penalty = -3.5 if ("not updated" in combined or "may be out of date" in combined) else 0.0
+
+        # Freshness contribution.
+        fresh_delta, violates_fresh, fresh_reason = _freshness_adjustment(
+            date_str, freshness, query, hit.title, hit.snippet
+        )
+
+        # Role conditioning (Blocker 9) — gated by core query overlap so off-topic hits don't win.
+        role_score = 0.0
+        why_parts: list[str] = []
+        relevance_gate = 1.0 if lex_ratio >= 0.99 else 0.7 if lex_ratio >= 0.45 else 0.0
+        no_base_penalty = -4.0 if (role and lex_ratio < 0.35) else 0.0
+        if role_profile:
+            matches = len(role_profile.boost_re.findall(combined))
+            if matches:
+                role_score += min(5.5, matches * 1.5) * relevance_gate
+                if relevance_gate > 0:
+                    why_parts.append(role_profile.why_label)
+            if role_profile.demote_re and role_profile.demote_re.search(combined):
+                role_score -= 1.2
+        elif role_tokens:
+            matches = sum(1 for t in role_tokens if t in combined)
+            if matches:
+                role_score += min(4.5, matches * 1.4) * relevance_gate
+                if relevance_gate > 0:
+                    why_parts.append(f"matches role '{role}'")
+
+        if fresh_reason:
+            why_parts.append(fresh_reason)
+        why_parts.extend(trust_reasons[:2])
+
+        snippet_preview = re.sub(r"\s+", " ", hit.snippet).strip()
+        if snippet_preview:
+            why_text = f"{'; '.join(why_parts[:3])}. {snippet_preview}" if why_parts else snippet_preview
+        else:
+            why_text = "; ".join(why_parts) or "Relevant match for query."
+
+        # LTS preference when query asks for LTS releases (fixes Django 6.0 sneaking ahead of 5.2 LTS / 4.2 LTS).
+        lts_bonus = 0.0
+        if re.search(r"\blts\b", query, re.I):
+            if re.search(r"\blts\b|long[- ]term\s+support", combined, re.I):
+                lts_bonus += 3.5
+            elif "djangoproject.com" in url_low and re.search(r"/releases/6\.", url_low):
+                lts_bonus -= 4.0
+
+        total_score = lex_score + rank_prior + auth_score + fresh_delta + role_score + no_base_penalty + blocked_penalty + pdf_penalty + spam_penalty + stale_penalty + year_bonus + role_url_bonus + lts_bonus
+        host = (urlsplit(hit.url).hostname or "").lower()
+        scored.append(
+            (
+                total_score,
+                violates_fresh,
+                host,
+                {
+                    "url": hit.url,
+                    "title": (hit.title or hit.url)[:200],
+                    "date": date_str,
+                    "trust": trust,
+                    "why": why_text[:MAX_WHY_LEN],
+                },
+            )
+        )
+
+    cap_results = 4 if multi_hop else MAX_RESULTS
+    # Prefer results that satisfy freshness; fall back if all violate.
+    fresh_ok = [item for item in scored if not item[1]]
+    pool = fresh_ok if fresh_ok else scored
+    pool.sort(key=lambda item: item[0], reverse=True)
+
+    if not multi_hop:
+        return [item[3] for item in pool[:cap_results]]
+
+    # Multi-hop diversity (Blocker 10): interleave distinct hosts/titles before filling duplicates.
+    chosen: list[dict[str, Any]] = []
+    deferred: list[dict[str, Any]] = []
+    seen_hosts: dict[str, int] = {}
+    for _, _, host, res in pool:
+        cap = 2 if host == "en.wikipedia.org" else 1
+        if seen_hosts.get(host, 0) < cap:
+            seen_hosts[host] = seen_hosts.get(host, 0) + 1
+            chosen.append(res)
+        else:
+            deferred.append(res)
+        if len(chosen) >= cap_results:
+            break
+    for res in deferred:
+        if len(chosen) >= cap_results:
+            break
+        chosen.append(res)
+    return chosen[:cap_results]

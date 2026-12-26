@@ -1,0 +1,46 @@
+# Flame Search (`agent-search/1`)
+
+Search engine built for coding & AI agents at **Quackathon × Hack the Flame 2.0** (Produck track).
+
+Implements the full **`agent-search/1`** HTTP JSON contract (`POST /find`, `POST /inspect`, `POST /open`, `GET /health`) on `127.0.0.1:8787` with strict byte caps (**64 KiB** `/find` & `/inspect`, **256 KiB** `/open`), no redirects, host-scoped auth, and secret-free logging.
+
+## Architecture
+
+- **`server.py`**: FastAPI server enforcing `agent-search/1` schemas, byte limits, error codes (`unsupported`, `blocked`, `not_found`, `internal`), and `ParsedPage` LRU caching.
+- **`security.py`**: Raw HTML prompt-injection scanner (HTML comments, hidden CSS/attributes, zero-width chars, spoofed UGC notices) that quarantines live attacks, preserves quoted research examples verbatim as data-only, never leaks attack text in warning details, and redacts credentials/cookies.
+- **`fetcher.py`**: Async HTTP fetcher with `(url, auth_scope)` LRU TTL caching, single-flight dedupe, manual redirect handling, host-scoped cookie/CSRF form login, HTTP-200 login-wall detection, thread-scoped pagination merging, `pypdf` PDF extraction, test-site `source.search_url` support across `.sites.hack.produck.dev` sandboxes, Serper open-web search (via `SERPER_API_KEY` in `.env`), and official zero-key APIs (Wikipedia, SEC EDGAR, IETF Datatracker, Python PEPs, PostgreSQL docs, Go/Django/Ruby/SQLite releases).
+- **`slicer.py`**: Structural HTML/RFC/JSON slicer keeping tables aligned in Markdown (expanding `rowspan`/`colspan`, repeating headers across split chunks, preserving year/unit header rows), deterministic verbatim row-filtered table slices (`table-N-r...`), heading-ghost elimination, `<dt>`/`<dd>` gluing, compact whole-page merging, and BM25 + identifier/intent slice ranking.
+- **`ranker.py`**: Date extraction, `freshness.max_age_days` and `"as of"` cutoff enforcement, historical-year alignment, primary-source authority boosting over SEO listicles/affiliate spam, 403-walled host demotion, role-conditioned query expansion & URL/content scoring, and multi-hop host diversification.
+
+## Quickstart
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+Optionally create `.env` (gitignored):
+
+```bash
+SERPER_API_KEY=your_serper_key_here
+```
+
+Run the local smoke check:
+
+```bash
+ENGINE_CMD=".venv/bin/python3 server.py --port 8787" \
+PORT=8787 \
+QUERY="PostgreSQL 18 numeric types" \
+bash run-benchmark.sh
+```
+
+## Benchmark Progress (Practice)
+
+| Version | Solved | Median Tokens | Notes |
+| :---: | :---: | :---: | :--- |
+| v1 | 3 / 55 | 3,375 | Zero-key baseline (DDG Lite blocked 75/75) |
+| v2 | 5 / 55 | 6,471 | Added Serper (`87/87` 200 OK) & sandbox search |
+| v3 | 4 / 55 | 2,455 | Added `pypdf`, capped `/inspect` to 20 slices |
+| v4 | 7 / 55 | 3,018 | Killed heading-only ghost slices, 100% B3 & B6 |
+| v5 | 15 / 55 | 2,699 | `<dt>`/`<dd>` glue, identifier boost, stub demotion |
+| v6 | 16 / 55 | 2,094 | Verbatim row-filtered table slices (`43–77t`) |
