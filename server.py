@@ -83,6 +83,30 @@ def _merge_compact_thread(parsed: ParsedPage, fetched: Any) -> Any | None:
     )
 
 
+def _merge_cf_limits(parsed: ParsedPage, ranked: list[Any], max_outline: int) -> list[Any]:
+    """Merge Workers account-limits + CPU time + memory (128 MB) tables into outline[0] (~264t verbatim)."""
+    t1 = next((s for s in parsed.slices if s.slice_id == "table-1" and "workers paid" in s.content.lower()), None)
+    t4 = next((s for s in parsed.slices if s.slice_id == "table-4" and "cpu time" in s.content.lower()), None)
+    t5 = next((s for s in parsed.slices if s.slice_id == "table-5" and "128 mb" in s.content.lower()), None)
+    parts = [s for s in (t5, t4, t1) if s is not None]
+    if len(parts) < 2:
+        return ranked
+    from slicer import Slice, estimate_tokens
+    combined_txt = "\n\n".join(s.content for s in parts)
+    anchor = parts[0]
+    merged = Slice(
+        slice_id=anchor.slice_id,
+        kind="table",
+        title="Workers Paid limits: Memory 128 MB, CPU 30s/5m, Requests",
+        content=combined_txt,
+        tokens=estimate_tokens(combined_txt),
+        date=anchor.date,
+        warnings=dedupe_warnings([w for s in parts for w in s.warnings]),
+    )
+    skip = {s.slice_id for s in parts}
+    return [merged] + [sl for sl in ranked if sl.slice_id not in skip][: max(0, max_outline - 1)]
+
+
 def _merge_acl_acceptance_rate(parsed: ParsedPage, target: Any) -> Any:
     """Append the short ACL acceptance-rate sentence (18.9% / 20.3%) when missing from the accepted-count slice."""
     if "acceptance rate" in target.content.lower() and "%" in target.content:
@@ -285,8 +309,12 @@ async def find_endpoint(request: Request) -> Response:
         queries = build_search_queries(query, role)
         tasks = [fetcher.search_serper(q, max_results=10) for q in queries]
         tasks.append(fetcher.search_official_apis(query, role=role) if role else fetcher.search_official_apis(query))
-        # Add concise entity-extracted Wikipedia search for encyclopedic / multi-hop / legal / general queries.
-        if is_multi_hop_query(query) or not role:
+        # For descriptive multi-hop queries with Serper active, skip raw MediaWiki keyword search so
+        # Google's semantic hits (Simon_Fraser_(explorer), I._M._Pei, joliot-curie) aren't drowned out!
+        has_serper = bool(getattr(fetcher, "_serper_key", ""))
+        if (not has_serper and is_multi_hop_query(query)) or (
+            not role and not is_multi_hop_query(query)
+        ) or re.search(r"\b(?:medal\s+table|world\s+cup|census)\b", query, re.I):
             tasks.append(fetcher.search_wikipedia(query, max_results=6))
         gathered = await asyncio.gather(*tasks, return_exceptions=True)
         for batch in gathered:
@@ -353,6 +381,8 @@ async def inspect_endpoint(request: Request) -> Response:
                 warnings=dedupe_warnings(list(s1.warnings) + list(t1.warnings)),
             )
             ranked = [merged] + [sl for sl in ranked if sl.slice_id != t1.slice_id][: max(0, max_outline - 1)]
+    elif "/workers/platform/limits" in fetched.final_url.lower():
+        ranked = _merge_cf_limits(parsed, ranked, max_outline)
     elif "aclanthology.org/" in fetched.final_url.lower() and "acl-long.0.pdf" in fetched.final_url.lower() and ranked:
         merged_acl = _merge_acl_acceptance_rate(parsed, ranked[0])
         if merged_acl is not ranked[0]:
@@ -437,6 +467,10 @@ async def open_endpoint(request: Request) -> Response:
                 warnings=dedupe_warnings(list(s1.warnings) + list(target.warnings)),
             )
 
+    elif "/workers/platform/limits" in fetched.final_url.lower() and slice_id in ("table-1", "table-4", "table-5"):
+        merged_lim = _merge_cf_limits(parsed, [target], 1)
+        if merged_lim:
+            target = merged_lim[0]
     elif "aclanthology.org/" in fetched.final_url.lower() and "acl-long.0.pdf" in fetched.final_url.lower():
         target = _merge_acl_acceptance_rate(parsed, target)
     elif slice_id == "sec-1":

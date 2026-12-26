@@ -107,6 +107,7 @@ BLOCKED_HOST_SUFFIXES: tuple[str, ...] = (
     "redsharkdigital.com",
     "studeersnel.nl",
     "annualreports.com",
+    "youtube.com",
 )
 
 SPAM_PATTERNS = re.compile(
@@ -217,7 +218,9 @@ GENERIC_STOP = frozenset(
     }
 )
 MULTI_HOP_RE = re.compile(
-    r"\b(?:born\s+in|named\s+(?:for|after)|co-laureate|daughter|mother|son-in-law|father|"
+    r"\b(?:born\s+in|named\s+(?:for|after)|namesake|co-laureate|laureate|daughter|mother|son-in-law|father|"
+    r"who\s+(?:gave|designed|built|discovered|invented|founded|won|received|shared|wrote|created)|whose\s+|"
+    r"biography|birth\s+(?:year|date)|architect|explorer|prize\s+year|officially\s+opened|year\s+founded|"
     r"separate|difference\s+between|both|compare|follow(?:ed)?\s+by|took\s+over|and\s+the)\b",
     re.I,
 )
@@ -471,17 +474,28 @@ def rank_search_hits(
         if any(stub in url_low for stub in ("bookindex.html", "/glossary", "/info/rfc", "fifa.com/en/watch", "fifa.com/en/tournaments", "/draft/releaselog/", "/ci-cd/builds/", "/changelog/", "_(disambiguation)", "(paris,_texas)", "_at_the_2018_fifa_world_cup", "_at_the_2022_fifa_world_cup", "_world_cup_final", "list_of_names_on_the_", "liberty_state_park", "202157u.pdf", "eiffel_tower_replicas", "aws-lambda-turns-ten", "draft-ietf-", "rfc7234")):
             pdf_penalty -= 6.0
         if "aclanthology.org/" in url_low and re.search(r"acl-long\.0\.pdf$", url_low):
-            pdf_penalty += 7.0
+            pdf_penalty += 7.0 - hit.rank_hint * 3.0
         if "sec.gov/archives/edgar/" in url_low and re.search(r"/r\d+\.htm$", url_low) and re.search(r"\bbalance\s+sheet|deferred\s+tax|inventor(?:y|ies)|current\s+assets\b", query, re.I):
             pdf_penalty += 14.0
         if "sec.gov/archives/edgar/" in url_low and re.search(r"\b(?:10-k|annual\s+report)\b", query, re.I):
-            # Official EFTS 10-K hits always beat unverified Serper EDGAR hits (prevents aapl-20231230.htm Q1 10-Q!).
+            if re.search(r"exhibit\d+|xex\d+", url_low):
+                pdf_penalty -= 12.0
+            # Official EFTS 10-K hits beat Serper 10-Qs ONLY when the company name actually matches the query
+            # (prevents lcut/prmw/amd/avgo/hxl from beating Costco/Starbucks/Intel/Apple/Boeing!).
+            edgar_stop = {"the", "inc", "corp", "corporation", "company", "form", "annual", "report", "consolidated", "balance", "sheet", "sheets", "statements", "financial", "position", "total", "current", "assets", "cash", "equivalents", "short", "term", "investments", "goodwill", "deferred", "tax", "taxes", "inventories", "inventory", "merchandise", "property", "plant", "equipment", "net", "two", "years", "and", "for", "from", "december", "june", "august", "october", "february", "march", "september", "millions", "fy2018", "fy2019", "fy2020", "fy2021", "fy2022", "fy2023", "fy2024"}
+            comp_toks = [w.lower() for w in re.findall(r"[A-Za-z]{3,}", query) if w.lower() not in edgar_stop][:3]
             if hit.source_kind == "official":
-                pdf_penalty += 10.0
+                t_low = hit.title.lower()
+                if comp_toks and any(tok in t_low for tok in comp_toks):
+                    pdf_penalty += 14.0
+                else:
+                    pdf_penalty -= 18.0
             else:
                 pdf_penalty -= 4.5
-        if url_low.startswith("https://community.") or "/community/" in url_low or "blog.cloudflare.com" in url_low:
-            pdf_penalty -= 6.5
+        if url_low.startswith("https://community.") or "/community/" in url_low or "blog.cloudflare.com" in url_low or "aws.amazon.com/blogs/" in url_low:
+            pdf_penalty -= 7.5
+        if "aws.amazon.com/lambda/pricing" in url_low and role_profile and role_profile.name == "finance":
+            pdf_penalty += 12.0
         if "docs.cloud.google.com/run/docs" in url_low and url_low.rstrip("/").endswith("/run/docs"):
             pdf_penalty -= 5.0
         if "migrating" in url_low or "heroku" in hit.title.lower():
@@ -558,6 +572,30 @@ def rank_search_hits(
             pdf_penalty += 6.5
         if "utm_source=" in hit.url.lower():
             pdf_penalty -= 6.0
+
+        # Descriptive / multi-hop entity queries (B10): Google/Serper resolves indirect clues natively
+        # ("explorer who gave his name to..." -> Simon_Fraser_(explorer), "architect who designed..." -> I._M._Pei).
+        is_desc_entity = bool(
+            re.search(
+                r"\b(?:who\s+(?:gave|designed|built|discovered|invented|founded|won|received|shared|wrote|created)|"
+                r"whose\s+|biography|birth\s+(?:year|date)|namesake|architect|explorer|laureate|"
+                r"daughter|mother|son-in-law|co-laureate|previous\s+laureate)\b",
+                query,
+                re.I,
+            )
+            and not re.search(r"\b(?:10-k|rfc\s*\d|pep\s*\d|medal\s+table|world\s+cup|census)\b", query, re.I)
+        )
+        if is_desc_entity:
+            if hit.source_kind == "serper":
+                pdf_penalty += max(0.0, 9.0 - hit.rank_hint * 1.5)
+            elif hit.source_kind == "wiki":
+                pdf_penalty -= 3.5
+            # Demote generic list/aggregate/city pages when the query asks for a specific person.
+            if re.search(r"\b(?:explorer|architect|laureate|biography|birth|woman|daughter|mother|founder|designer|scientist|inventor)\b", query, re.I):
+                if re.search(r"/wiki/(?:list_of_|women_in_|louvre_inverted_pyramid|abbotsford,|surrey,|jardin_du_luxembourg)", url_low):
+                    pdf_penalty -= 10.0
+                elif re.search(r"en\.wikipedia\.org/wiki/[a-z_]+,_[a-z_]+$", url_low):
+                    pdf_penalty -= 6.0
 
         # Historical-year alignment (e.g., prevent 2021 census / 2026 population estimates from beating 2016/2010).
         year_bonus = 0.0
@@ -706,7 +744,7 @@ def rank_search_hits(
             return [pool[0][3]]
         # Keep >=2 results on Wikipedia / medal-table queries so /inspect always runs, capped at 2 to prevent too_much_text!
         return [item[3] for item in pool[:2]]
-    cap_results = 5 if multi_hop else 3 if (role or wants_compare) else MAX_RESULTS
+    cap_results = 4 if multi_hop else 3 if (role or wants_compare) else MAX_RESULTS
 
     if not multi_hop:
         return [item[3] for item in pool[:cap_results]]

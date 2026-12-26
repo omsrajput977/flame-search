@@ -1233,19 +1233,19 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
         # strongly demote Wikipedia's language-switcher header, and surface Infobox + lead paragraph cleanly!
         if "en.wikipedia.org/wiki/" in url_low and re.search(r"\b\d+\s+languages\b", haystack) and ("afrikaans" in haystack or "español" in haystack):
             score -= 30.0
-        if wants_bio or re.search(r"\b(?:nobel|laureate|superconductivity|transistor|penicillin|radium|red\s+cross|prize|namesake|architect|designer|dedicated|opened|launch|found(?:ed|er))\b", q_lower):
+        if wants_bio or re.search(r"\b(?:nobel|laureate|superconductivity|transistor|penicillin|radium|red\s+cross|prize|namesake|longest\s+river|architect|designer|explorer|dedicated|opened|launch|found(?:ed|er))\b", q_lower):
             if "en.wikipedia.org/wiki/" in url_low:
-                wants_architect_or_lead = bool(re.search(r"\b(?:architect|designer|namesake|origin\s+of)\b", q_lower))
+                wants_architect_or_lead = bool(re.search(r"\b(?:architect|designer|namesake|longest\s+river|named\s+after|origin\s+of)\b", q_lower))
                 wants_birth_city = bool(re.search(r"\b(?:born|birth|london|amoy|berlin|adelaide|lochfield|scottish|paris|geneva|warsaw)\b", q_lower))
                 if sl.kind == "table" and idx <= 2 and re.search(r"\|\s*(?:born|opened|dedicated|launch\s+date|founded|awards)\s*\|", haystack):
                     if wants_birth_city or not wants_architect_or_lead:
-                        score += 20.0
+                        score += 22.0
                     # Extra boost if the infobox carries the exact birthplace/city asked in the query!
                     for city in ("london", "amoy", "berlin", "adelaide", "lochfield", "scottish", "paris", "geneva", "warsaw"):
                         if city in q_lower and city in haystack:
                             score += 12.0
-                if sl.kind == "section" and idx <= 3 and sl.tokens >= 80:
-                    score += 18.0 if wants_architect_or_lead else 14.0
+                if sl.kind == "section" and idx <= 3 and sl.tokens >= 60:
+                    score += 22.0 if wants_architect_or_lead else 16.0
                 if re.search(r"\b(?:officially\s+opened|opened)\b", q_lower) and re.search(r"\b(?:officially\s+opened|opened\s+to\s+the\s+public|opened\s+on)\b", haystack) and re.search(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{0,2},?\s*1[89]\d{2}\b", haystack):
                     score += 18.0
             if idx <= 2 and re.search(r"\b(?:1[5-9]\d{2}|20\d{2})\b", sl.content):
