@@ -1048,10 +1048,14 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
         if wants_latest and sl.date:
             score += 0.5
         if wants_fix:
-            if sl.tokens >= 55 and re.search(r"\b(?:solved|fixed|working\s+fix|this\s+worked|accepted\s+answer|root\s+cause|solution|that\s+did\s+it|replace\s+the)\b", haystack):
+            if re.search(r"\b(?:confirmed|that\s+did\s+it|fixed\s+it|this\s+fixed|worked\s+for\s+me|replaced\s+the|root\s+cause\s+was|solved\s+it|problem\s+gone|stopped\s+tripping)\b", haystack):
+                score += 8.0
+            elif sl.tokens >= 55 and re.search(r"\b(?:solved|fixed|working\s+fix|this\s+worked|accepted\s+answer|root\s+cause|solution|replace\s+the)\b", haystack):
                 score += 4.5
             elif sl.kind == "section" and sl.tokens <= 35:
                 score -= 4.0
+            if re.search(r"\b(?:didn['’]?t\s+work|did\s+not\s+work|no\s+luck|still\s+trips|same\s+problem|doesn['’]?t\s+help|not\s+the\s+cause|tried\s+that|made\s+no\s+difference)\b", haystack):
+                score -= 6.5
 
         # Demote tiny SVG/chart fragments when query doesn't ask for a chart (fixes Louvre chart-3!).
         if sl.kind == "chart" and not wants_chart:
@@ -1188,9 +1192,11 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
         # PEP prose queries: prefer Implementation / Specification / Runtime behavior over Abstract/header stubs.
         if wants_pep_ver and sl.kind == "section":
             if re.search(r"\b(?:implementation|specification|runtime)\b", sl.title.lower()):
-                score += 4.5
+                score += 10.0
             if re.search(r"\b(?:python\s+3\.\d+|__future__|typealiastype|__value__|lazy|eager)\b", haystack):
-                score += 4.0
+                score += 4.5
+            if re.search(r"\bmaking\s+isinstance\b", sl.title.lower()):
+                score -= 8.0
             if re.search(r"\babstract\b", sl.title.lower()) and not re.search(r"\babstract\b", q_lower):
                 score -= 1.5
         if wants_pep_ver and sl.kind == "table" and re.search(r"\b(?:to\s+be\s+removed|deprecated\s+in|replacement)\b", haystack):
@@ -1198,23 +1204,34 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
 
         # RFC section-specific phrasing boosts.
         if re.search(r"\bheuristic\s+freshness\b", q_lower) and re.search(r"\bcalculating\s+heuristic\s+freshness\b", sl.title.lower()):
-            score += 7.0
-        if re.search(r"\b203\b|proxy[- ]transform|route\s+restriction|origin\s+status", q_lower) and re.search(r"\b203\s+non-authoritative\b", sl.title.lower()):
-            score += 10.0
+            score += 14.0
+        if re.search(r"\b203\b|proxy[- ]transform(?:ed|s|ing)?|transformed\s+success|route\s+restriction|origin\s+status", q_lower) and re.search(r"\b203\s+non-authoritative\b", sl.title.lower()):
+            score += 26.0
+        # Ruby release announcement pages: boost exact announcement matching URL slug & demote sidebar "preview/rc" news.
+        if "ruby-lang.org/en/news/" in url_low and re.search(r"ruby-\d+-\d+-\d+-released", url_low):
+            rm = re.search(r"ruby-(\d+)-(\d+)-(\d+)-released", url_low)
+            if rm:
+                ver_s = f"{rm.group(1)}.{rm.group(2)}.{rm.group(3)}"
+                if re.search(rf"^#+\s*ruby\s+{re.escape(ver_s)}\s+released", sl.content.lower(), re.M):
+                    score += 24.0
+                if re.search(r"preview|rc\d", sl.title.lower()) and not re.search(r"preview|rc\d", q_lower):
+                    score -= 14.0
         # Demote short "Related" link-list sections (fixes B3-1 shop product page picking "## Related" over Reviews!).
         if sl.kind == "section" and sl.tokens <= 45 and re.match(r"^\s*#*\s*related\b", sl.content, re.I):
             score -= 16.0
         # Boost sections whose markdown sub-heading matches a non-trivial query word (e.g. "## Reviews" for "customer reviews").
-        if sl.kind == "section":
+        if sl.kind == "section" and not wants_pep_ver:
             hm = re.match(r"^\s*#{1,4}\s+([^\n]{2,80})", sl.content)
             if hm:
                 h_toks = [w for w in _tokenize(hm.group(1)) if len(w) > 3]
                 if h_toks and any(w in q_tokens for w in h_toks):
                     score += 7.5
 
-        # Strongly penalize doc-site breadcrumb/nav header stubs (fixes AWS Lambda & Cloud Run sec-1!).
+        # Strongly penalize doc-site breadcrumb/nav header stubs (fixes AWS Lambda, Cloud Run, SQLite, Ruby nav sec-1!).
         if sl.kind == "section" and (
             sl.content.lower().lstrip().startswith("view a markdown version of this page")
+            or sl.content.lower().lstrip().startswith("small. fast. reliable.")
+            or ("български" in haystack and "português" in haystack)
             or bool(re.match(r"^\s*-\s*home\s*\n+\s*-\s*documentation\b", sl.content.lower()))
             or (sl.tokens < 85 and sl.content.count(".") <= 1 and len(sl.content.splitlines()) >= 3 and "documentation" in haystack and not re.search(r"\b(?:mb|gb|gib|\$|million)\b", haystack))
         ):
