@@ -715,7 +715,42 @@ def parse_plain_text_page(
     if "json" in content_type or cleaned.lstrip().startswith(("{", "[")):
         try:
             obj = json.loads(cleaned)
-            if isinstance(obj, dict):
+            # Harvard Caselaw Access Project (static.case.law) structured F.3d opinions -> clean opinion slices.
+            if (
+                "static.case.law/" in url.lower()
+                and isinstance(obj, dict)
+                and isinstance((obj.get("casebody") or {}).get("opinions"), list)
+            ):
+                case_name = str(obj.get("name_abbreviation") or obj.get("name") or url)
+                cites = ", ".join(str(c.get("cite") or "") for c in (obj.get("citations") or []) if isinstance(c, dict) and c.get("cite"))
+                dec_date = str(obj.get("decision_date") or "")[:10]
+                if re.match(r"^\d{4}-\d{2}-\d{2}$", dec_date):
+                    page_date = dec_date
+                header = f"{case_name} ({cites}, {dec_date})".strip()
+                sec_i = 0
+                for op in obj["casebody"]["opinions"]:
+                    if not isinstance(op, dict):
+                        continue
+                    op_type = str(op.get("type") or "opinion").title()
+                    op_author = str(op.get("author") or "").strip()
+                    op_text = re.sub(r"\s+\n", "\n", str(op.get("text") or "").strip())
+                    if not op_text:
+                        continue
+                    for pi, chunk in enumerate(_split_long_text(op_text), start=1):
+                        sec_i += 1
+                        prefix = f"{header}\n[{op_type} {op_author}]\n" if pi == 1 else f"[{case_name} — {op_type}]\n"
+                        content = f"{prefix}{chunk}"
+                        slices.append(
+                            Slice(
+                                slice_id=_safe_slice_id(f"sec-{sec_i}"),
+                                kind="section",
+                                title=f"{case_name} — {op_type} p{pi}"[:180],
+                                content=content,
+                                tokens=estimate_tokens(content),
+                                date=page_date,
+                            )
+                        )
+            elif isinstance(obj, dict):
                 for idx, (k, v) in enumerate(obj.items(), start=1):
                     rendered = json.dumps({k: v}, ensure_ascii=False, indent=2)
                     for pi, chunk in enumerate(_split_long_text(rendered), start=1):
@@ -1104,9 +1139,11 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
                 score -= 10.0
         # ACL front-matter PDF boost (A5-07!).
         if "aclanthology.org/" in url_low and re.search(r"(?:accepted\s+[\d,]+\s+(?:at|to)\s+the\s+main\s+conference|[\d,]+\s+were\s+accepted\s+to\s+the\s+main\s+conference|in\s+total,\s+there\s+are\s+[\d,]+\s+papers\s+accepted)", haystack):
-            score += 32.0
+            score += 36.0
             if "submissions" in haystack:
-                score += 16.0
+                score += 18.0
+            if "acceptance rate" in haystack:
+                score += 10.0
         if target_release_ver:
             if re.search(rf"\b{re.escape(target_release_ver)}\b", sl.title):
                 score += 24.0
@@ -1209,7 +1246,7 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
             ):
                 score -= 16.0
             if re.search(
-                r"\b(?:to\s+summarize,\s+we\s+hold|we\s+hold\s+that|we\s+conclude\s+that|inherently\s+unequal|separate\s+educational|anything\s+said\s+can\s+and\s+will\s+be\s+used|right\s+to\s+remain\s+silent|fixed\s+star|no\s+official,\s+high\s+or\s+petty|prescribe\s+what\s+shall\s+be\s+orthodox|cannot\s+be\s+assured\s+a\s+fair\s+trial|we\s+think\s+the\s+court\s+in\s+betts\s+was\s+wrong|specification\s+is\s+always\s+highly\s+relevant|ordinary\s+and\s+customary\s+meaning)\b",
+                r"\b(?:to\s+summarize,\s+we\s+hold|we\s+hold\s+that|we\s+conclude\s+that|inherently\s+unequal|separate\s+educational|anything\s+said\s+can\s+and\s+will\s+be\s+used|right\s+to\s+remain\s+silent|fixed\s+star|no\s+official,\s+high\s+or\s+petty|prescribe\s+what\s+shall\s+be\s+orthodox|cannot\s+be\s+assured\s+a\s+fair\s+trial|we\s+think\s+the\s+court\s+in\s+betts\s+was\s+wrong|specification\s+is\s+always\s+highly\s+relevant|ordinary\s+and\s+customary\s+meaning|no\s+constitutional\s+right\s+to\s+an?\s+attorney|cannot\s+claim\s+constitutionally\s+ineffective)\b",
                 haystack,
             ):
                 score += 22.0

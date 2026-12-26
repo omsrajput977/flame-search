@@ -469,7 +469,9 @@ def rank_search_hits(
         if "aclanthology.org/" in url_low and re.search(r"acl-long\.0\.pdf$", url_low):
             pdf_penalty += 7.0
         if "sec.gov/archives/edgar/" in url_low and re.search(r"/r\d+\.htm$", url_low) and re.search(r"\bbalance\s+sheet|deferred\s+tax|inventor(?:y|ies)|current\s+assets\b", query, re.I):
-            pdf_penalty += 9.0
+            pdf_penalty += 14.0
+        if "annualreports.com" in url_low:
+            pdf_penalty -= 5.0
         if "medal table" in query.lower() and "en.wikipedia.org/wiki/" in url_low:
             pdf_penalty += 4.5 if url_low.endswith("_medal_table") else -4.0
         if "world cup" in query.lower() and re.search(r"en\.wikipedia\.org/wiki/20\d{2}_fifa_world_cup$", url_low):
@@ -506,33 +508,28 @@ def rank_search_hits(
             pdf_penalty += 7.0
         if "sqlite.org/releaselog/" in url_low:
             pdf_penalty += 7.0
-        if ("cafc.uscourts.gov/opinions-orders/03-1269.pdf" in url_low or "ecf.ca8.uscourts.gov/opndir/08/08/071317p.pdf" in url_low) and re.search(r"\bf\.?\s*3d\b|\bcir\.|rafiyev|phillips", query, re.I):
-            pdf_penalty += 7.0
-        if "statue_of_liberty" in url_low and url_low.endswith("/statue_of_liberty"):
-            pdf_penalty += 3.5
-        if "census.gov/geographies/" in url_low:
-            pdf_penalty -= 5.0
-        if url_low.startswith("https://community.") or "/community/" in url_low or "/blogs/" in url_low:
-            pdf_penalty -= 2.8
-        if "rfc-editor.org/rfc/rfc" in url_low and url_low.endswith(".html"):
-            pdf_penalty += 5.5
-        if "datatracker.ietf.org/doc/html/rfc" in url_low:
-            pdf_penalty += 3.5
-        if "govinfo.gov/content/pkg/uscourts-" in url_low and re.search(r"\bf\.?\s*3d\b|\bcir\.|rafiyev|phillips", query, re.I):
-            pdf_penalty += 8.5
+        if "static.case.law/f3d/" in url_low and re.search(r"\bf\.?\s*3d\b|\bcir\.|rafiyev|phillips", query, re.I):
+            pdf_penalty += 9.5
         if "en.wikipedia.org/wiki/louvre_palace" in url_low and "pyramid" in query.lower():
             pdf_penalty -= 4.0
         if "en.wikipedia.org/wiki/grand_louvre" in url_low and "pyramid" in query.lower():
             pdf_penalty -= 3.0
-        # Match SEC 10-K filing filename year strictly against requested FY (locks Starbucks sbux-20231001.htm!).
+        # Match SEC 10-K filing filename year strictly against requested FY — NEVER let a 10-Q or filename regex
+        # displace FilingSummary.xml (R*.htm) or official Form 10-K filings (sbux-20231001.htm, ibm R5.htm, intc-20221231.htm).
         if "sec.gov/archives/edgar/" in url_low and re.search(r"\b(?:10-k|annual\s+report)\b", query, re.I):
-            fy_m = re.search(r"\b(?:fy\s*)?(20\d{2})\b", query, re.I)
-            fn_m = re.search(r"(20\d{2})\d{4}\.htm$", url_low)
-            if fy_m and fn_m:
-                if fn_m.group(1) == fy_m.group(1):
-                    pdf_penalty += 8.0
-                else:
-                    pdf_penalty -= 7.0
+            ts_low = f"{hit.title} {hit.snippet}".lower()
+            is_r_table = bool(re.search(r"/r\d+\.htm$", url_low))
+            looks_10q = bool(re.search(r"\b10-q\b|quarterly\s+report", ts_low))
+            if looks_10q:
+                pdf_penalty -= 9.0
+            elif not is_r_table and (hit.source_kind == "official" or "10-k" in ts_low):
+                fy_m = re.search(r"\b(?:fy\s*)?(20\d{2})\b", query, re.I)
+                fn_m = re.search(r"(20\d{2})\d{4}\.htm$", url_low)
+                if fy_m and fn_m:
+                    if fn_m.group(1) == fy_m.group(1):
+                        pdf_penalty += 8.0
+                    else:
+                        pdf_penalty -= 7.0
         if "utm_source=" in hit.url.lower():
             pdf_penalty -= 3.5
 

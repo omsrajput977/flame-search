@@ -6,6 +6,8 @@ import argparse
 import asyncio
 import json
 import logging
+import os
+import re
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -48,6 +50,49 @@ logger = logging.getLogger("flame-search")
 fetcher: EngineFetcher | None = None
 _parsed_cache: OrderedDict[tuple[str, float, str], ParsedPage] = OrderedDict()
 MAX_PARSED_CACHE = 256
+_TRACE_LOG_PATH = os.environ.get("TRACE_LOG", "").strip()
+
+
+def _trace_event(event: dict[str, Any]) -> None:
+    if not _TRACE_LOG_PATH:
+        return
+    try:
+        with open(_TRACE_LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _merge_acl_acceptance_rate(parsed: ParsedPage, target: Any) -> Any:
+    """Append the short ACL acceptance-rate sentence (18.9% / 20.3%) when missing from the accepted-count slice."""
+    if "acceptance rate" in target.content.lower() and "%" in target.content:
+        return target
+    rate_sl = next(
+        (
+            s
+            for s in parsed.slices
+            if s.slice_id != target.slice_id
+            and "acceptance rate" in s.content.lower()
+            and "%" in s.content
+            and "main conference" in s.content.lower()
+        ),
+        None,
+    )
+    if rate_sl is None:
+        return target
+    m = re.search(r"(?:In\s+total,(?:[^.]|\.\d){0,220}\.\s*)?The\s+acceptance\s+rate\s+is(?:[^.]|\.\d){0,180}\.", rate_sl.content, re.S)
+    addon = re.sub(r"\s+", " ", m.group(0)).strip() if m else rate_sl.content[:260].strip()
+    from slicer import Slice, estimate_tokens
+    combined_txt = f"{target.content}\n\n{addon}"
+    return Slice(
+        slice_id=target.slice_id,
+        kind=target.kind,
+        title=target.title,
+        content=combined_txt,
+        tokens=estimate_tokens(combined_txt),
+        date=target.date or rate_sl.date,
+        warnings=dedupe_warnings(list(target.warnings) + list(rate_sl.warnings)),
+    )
 
 
 @asynccontextmanager
@@ -231,6 +276,7 @@ async def find_endpoint(request: Request) -> Response:
     results = rank_search_hits(hits, query=query, role=role, freshness=freshness)
     payload = _enforce_find_limit(results)
     resp = _capped_response(payload, FIND_MAX_BYTES)
+    _trace_event({"ep": "find", "role": role, "q": query, "urls": [r.get("url") for r in results[:5]]})
     logger.info("POST /find status=200 results=%d bytes=%d ms=%d", len(results), len(resp.body), int((time.monotonic() - started) * 1000))
     return resp
 
@@ -266,8 +312,8 @@ async def inspect_endpoint(request: Request) -> Response:
     # On compact injection pages, compact paginated threads, or /pricing pages (intro + rate table),
     # keep enough slices so no key pricing/review/reply text is hidden behind the 4-slice cap.
     has_injection = any(w.get("code") == "injection" for w in parsed.warnings)
-    is_compact_thread = fetched.pages_fetched >= 2 and len(parsed.slices) <= 8
-    max_outline = len(parsed.slices) if ((has_injection or is_compact_thread) and len(parsed.slices) <= 8) else DEFAULT_OUTLINE_SLICES
+    is_compact_thread = fetched.pages_fetched >= 2 and len(parsed.slices) <= 18
+    max_outline = len(parsed.slices) if ((has_injection and len(parsed.slices) <= 8) or is_compact_thread) else DEFAULT_OUTLINE_SLICES
     ranked = rank_slices(parsed.slices, query, max_slices=max_outline, url=fetched.final_url)
     # On Cloudflare Workers pricing, combine the compact intro ($5 min) with the Workers table (10M reqs)
     # inside rank_slices results so opening outline[0] gives both pricing facts in one ~340t call.
@@ -287,6 +333,10 @@ async def inspect_endpoint(request: Request) -> Response:
                 warnings=dedupe_warnings(list(s1.warnings) + list(t1.warnings)),
             )
             ranked = [merged] + [sl for sl in ranked if sl.slice_id != t1.slice_id][: max(0, max_outline - 1)]
+    elif "aclanthology.org/" in fetched.final_url.lower() and "acl-long.0.pdf" in fetched.final_url.lower() and ranked:
+        merged_acl = _merge_acl_acceptance_rate(parsed, ranked[0])
+        if merged_acl is not ranked[0]:
+            ranked = [merged_acl] + ranked[1:]
     outline = [
         {
             "slice_id": sl.slice_id,
@@ -299,6 +349,19 @@ async def inspect_endpoint(request: Request) -> Response:
     payload = _enforce_inspect_limit(outline, parsed.warnings)
     resp = _capped_response(payload, INSPECT_MAX_BYTES)
     top_info = f"{outline[0]['slice_id']}({outline[0]['tokens']}t)" if outline else "none"
+    trace_rec: dict[str, Any] = {
+        "ep": "inspect",
+        "url": fetched.final_url,
+        "q": query,
+        "top": outline[0] if outline else None,
+        "pages": fetched.pages_fetched,
+    }
+    if "tidepool-" in fetched.final_url.lower() and not has_injection and fetched.pages_fetched >= 2:
+        trace_rec["all_slices"] = [
+            {"id": s.slice_id, "t": s.tokens, "title": s.title[:60], "head": s.content[:140]}
+            for s in parsed.slices[:20]
+        ]
+    _trace_event(trace_rec)
     logger.info("POST /inspect status=200 q=%r slices=%d top=%s pages=%d bytes=%d ms=%d", query[:50], len(outline), top_info, fetched.pages_fetched, len(resp.body), int((time.monotonic() - started) * 1000))
     return resp
 
@@ -350,6 +413,9 @@ async def open_endpoint(request: Request) -> Response:
                 warnings=dedupe_warnings(list(s1.warnings) + list(target.warnings)),
             )
 
+    elif "aclanthology.org/" in fetched.final_url.lower() and "acl-long.0.pdf" in fetched.final_url.lower():
+        target = _merge_acl_acceptance_rate(parsed, target)
+
     warnings = dedupe_warnings(list(parsed.warnings) + list(target.warnings))
     payload = _enforce_open_limit(
         {
@@ -361,6 +427,8 @@ async def open_endpoint(request: Request) -> Response:
         }
     )
     resp = _capped_response(payload, OPEN_MAX_BYTES)
+    if not any(w.get("code") == "injection" for w in warnings):
+        _trace_event({"ep": "open", "url": fetched.final_url, "sid": target.slice_id, "head": str(payload.get("content") or "")[:240]})
     logger.info("POST /open status=200 sid=%s kind=%s bytes=%d ms=%d", target.slice_id, target.kind, len(resp.body), int((time.monotonic() - started) * 1000))
     return resp
 

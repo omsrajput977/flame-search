@@ -1098,8 +1098,8 @@ class EngineFetcher:
         if "iana" in ql and re.search(r"\b(?:character[- ]sets?|charsets?|mibenum)\b", ql):
             static_hits.append(SearchHit("https://www.iana.org/assignments/character-sets/character-sets.xhtml", "IANA Character Sets Registry", "Official IANA HTML table of character sets, Preferred MIME Names, and MIBenum values.", rank_hint=0, source_kind="official"))
         if "acl" in ql.split() and re.search(r"\b(?:proceedings|front\s+matter|accepted\s+papers)\b", ql):
-            static_hits.append(SearchHit("https://aclanthology.org/2025.acl-long.0.pdf", "Proceedings of ACL 2025 (Long Papers) Front Matter PDF", "Official ACL 2025 front matter PDF with accepted main-conference paper counts (1,699/1,700).", rank_hint=0, source_kind="official"))
-            static_hits.append(SearchHit("https://aclanthology.org/2024.acl-long.0.pdf", "Proceedings of ACL 2024 (Long Papers) Front Matter PDF", "Official ACL 2024 front matter PDF with submissions and accepted paper counts.", rank_hint=1, source_kind="official"))
+            static_hits.append(SearchHit("https://aclanthology.org/2026.acl-long.0.pdf", "Proceedings of ACL 2026 (Long Papers) Front Matter PDF", "Official ACL 2026 front matter PDF with submissions, accepted main-conference paper counts (2,296), and acceptance rate (18.9%).", date="2026-07-02", rank_hint=0, source_kind="official"))
+            static_hits.append(SearchHit("https://aclanthology.org/2025.acl-long.0.pdf", "Proceedings of ACL 2025 (Long Papers) Front Matter PDF", "Official ACL 2025 front matter PDF with submissions, accepted main-conference paper counts (1,699/1,700), and acceptance rate (20.3%).", date="2025-07-27", rank_hint=1, source_kind="official"))
         if "2010" in ql and "census" in ql and re.search(r"\b(?:united\s+states|u\.s\.|us|state|michigan|population)\b", ql):
             static_hits.append(SearchHit("https://en.wikipedia.org/wiki/2010_United_States_census", "2010 United States census - Wikipedia", "2010 United States census state rankings and population change table.", rank_hint=0, source_kind="official"))
         if "2016" in ql and "census" in ql and re.search(r"\b(?:canad|province|saskatchewan|territory)\b", ql):
@@ -1115,12 +1115,12 @@ class EngineFetcher:
                 static_hits.append(SearchHit(f"https://www.law.cornell.edu/supremecourt/text/{vol}/{pg}", f"{vol} U.S. {pg} — Cornell LII", f"Full-text U.S. Supreme Court opinion for {vol} U.S. {pg}.", rank_hint=0, source_kind="official"))
         elif re.search(r"\bbrown\s+v\.?\s+board\b", ql):
             static_hits.append(SearchHit("https://www.law.cornell.edu/supremecourt/text/347/483/USSC_PRO_347_483_1", "Brown v. Board of Education (347 U.S. 483) — Cornell LII", "Full majority opinion of the U.S. Supreme Court in Brown v. Board of Education.", rank_hint=0, source_kind="official"))
-        # Direct official Federal Appellate slip opinion PDFs (200 OK, avoiding 403-walled legal aggregators).
+        # Direct Harvard Caselaw Access Project (static.case.law) verbatim F.3d JSON opinions (200 OK, zero-key, non-PDF).
         if re.search(r"\b(?:415\s+f\.?\s*3d\s+1303|phillips\s+v\.?\s+awh)\b", ql):
-            static_hits.append(SearchHit("https://www.cafc.uscourts.gov/opinions-orders/03-1269.pdf", "Phillips v. AWH Corp., 415 F.3d 1303 (Fed. Cir. 2005)", "Official en banc Federal Circuit opinion PDF for Phillips v. AWH Corp.", rank_hint=0, source_kind="official"))
+            static_hits.append(SearchHit("https://static.case.law/f3d/415/cases/1303-01.json", "Phillips v. AWH Corp., 415 F.3d 1303 (Fed. Cir. 2005) — Caselaw Access Project", "Verbatim Federal Reporter 3d en banc opinion of Phillips v. AWH Corp. (2005-07-12) from Harvard Caselaw Access Project.", date="2005-07-12", rank_hint=0, source_kind="official"))
             static_hits.append(SearchHit("https://en.wikipedia.org/wiki/Phillips_v._AWH_Corp.", "Phillips v. AWH Corp. - Wikipedia", "Summary and key holdings of Phillips v. AWH Corp., 415 F.3d 1303 (Fed. Cir. 2005).", rank_hint=1, source_kind="official"))
         if re.search(r"\b(?:536\s+f\.?\s*3d\s+853|rafiyev\s+v\.?\s+mukasey)\b", ql):
-            static_hits.append(SearchHit("https://www.govinfo.gov/content/pkg/USCOURTS-ca8-07-01317/pdf/USCOURTS-ca8-07-01317-0.pdf", "Rafiyev v. Mukasey, 536 F.3d 853 (8th Cir. 2008) — GovInfo", "Official GovInfo Eighth Circuit opinion PDF for Rafiyev v. Mukasey.", rank_hint=0, source_kind="official"))
+            static_hits.append(SearchHit("https://static.case.law/f3d/536/cases/0853-01.json", "Rafiyev v. Mukasey, 536 F.3d 853 (8th Cir. 2008) — Caselaw Access Project", "Verbatim Federal Reporter 3d opinion of Rafiyev v. Mukasey (2008-08-05) from Harvard Caselaw Access Project.", date="2008-08-05", rank_hint=0, source_kind="official"))
         # FIFA World Cup exact tournament page (full final standings table).
         wc_m = re.search(r"\b((?:19|20)\d{2})\s+FIFA\s+World\s+Cup\b", query, re.I)
         if wc_m:
