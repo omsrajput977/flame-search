@@ -63,6 +63,26 @@ def _trace_event(event: dict[str, Any]) -> None:
         pass
 
 
+def _merge_compact_thread(parsed: ParsedPage, fetched: Any) -> Any | None:
+    """Merge multi-page forum threads whose total cleaned content is <= 700 tokens into 1 single slice."""
+    if fetched.pages_fetched < 2 or len(parsed.slices) < 2:
+        return None
+    total_toks = sum(s.tokens for s in parsed.slices)
+    if total_toks > 700:
+        return None
+    from slicer import Slice, estimate_tokens
+    combined_txt = "\n\n".join(s.content for s in parsed.slices)
+    return Slice(
+        slice_id="sec-1",
+        kind="section",
+        title=(parsed.title or parsed.slices[0].title)[:120],
+        content=combined_txt,
+        tokens=estimate_tokens(combined_txt),
+        date=parsed.page_date or next((s.date for s in parsed.slices if s.date), None),
+        warnings=dedupe_warnings([w for s in parsed.slices for w in s.warnings]),
+    )
+
+
 def _merge_acl_acceptance_rate(parsed: ParsedPage, target: Any) -> Any:
     """Append the short ACL acceptance-rate sentence (18.9% / 20.3%) when missing from the accepted-count slice."""
     if "acceptance rate" in target.content.lower() and "%" in target.content:
@@ -264,7 +284,7 @@ async def find_endpoint(request: Request) -> Response:
     else:
         queries = build_search_queries(query, role)
         tasks = [fetcher.search_serper(q, max_results=10) for q in queries]
-        tasks.append(fetcher.search_official_apis(query))
+        tasks.append(fetcher.search_official_apis(query, role=role) if role else fetcher.search_official_apis(query))
         # Add concise entity-extracted Wikipedia search for encyclopedic / multi-hop / legal / general queries.
         if is_multi_hop_query(query) or not role:
             tasks.append(fetcher.search_wikipedia(query, max_results=6))
@@ -337,6 +357,10 @@ async def inspect_endpoint(request: Request) -> Response:
         merged_acl = _merge_acl_acceptance_rate(parsed, ranked[0])
         if merged_acl is not ranked[0]:
             ranked = [merged_acl] + ranked[1:]
+    else:
+        merged_thread = _merge_compact_thread(parsed, fetched)
+        if merged_thread is not None:
+            ranked = [merged_thread]
     outline = [
         {
             "slice_id": sl.slice_id,
@@ -415,6 +439,10 @@ async def open_endpoint(request: Request) -> Response:
 
     elif "aclanthology.org/" in fetched.final_url.lower() and "acl-long.0.pdf" in fetched.final_url.lower():
         target = _merge_acl_acceptance_rate(parsed, target)
+    elif slice_id == "sec-1":
+        merged_thread = _merge_compact_thread(parsed, fetched)
+        if merged_thread is not None:
+            target = merged_thread
 
     warnings = dedupe_warnings(list(parsed.warnings) + list(target.warnings))
     payload = _enforce_open_limit(

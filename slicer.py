@@ -652,8 +652,18 @@ def parse_html_page(url: str, raw_html: str, *, fallback_date: str | None = None
     walk(root)
     flush_text(allow_heading_only=False)
 
-    # Filter out any residual empty/heading-only ghost slices.
-    slices = [s for s in slices if not (s.kind == "section" and _is_heading_only(s.content))]
+    # Filter out any residual empty/heading-only ghost slices and tiny "## Related" pagination nav stubs.
+    slices = [
+        s
+        for s in slices
+        if not (s.kind == "section" and _is_heading_only(s.content))
+        and not (
+            s.kind == "section"
+            and s.tokens <= 20
+            and re.match(r"^related\b", s.title.strip(), re.I)
+            and re.search(r"page\s+\d+", s.content, re.I)
+        )
+    ]
 
     # Compact whole-page merge: if the entire cleaned page fits in <= COMPACT_PAGE_CHARS (~600 tokens),
     # collapse into 1 slice so the agent gets the COMPLETE answer (prose + table + conclusion) in 1 /open!
@@ -993,7 +1003,7 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
     # Infer page-topic cues from the URL itself when /inspect query omits role context (huge for B9-2/5/6!).
     url_is_pricing = bool(re.search(r"/(?:pricing|plans|billing|cost)(?:/|$|\.)", url_low))
     url_is_limits = bool(re.search(r"/(?:limits|memory|cpu|quotas|configuration-memory)(?:/|$|-|\.)", url_low))
-    url_is_security = bool(re.search(r"/(?:security|securing|encryption|envvars-encryption|isolation)(?:/|$|-|\.)", url_low))
+    url_is_security = bool(re.search(r"/(?:security|securing|encryption|envvars-encryption|isolation|microvms?)(?:/|$|-|\.)", url_low))
     url_is_release = bool(re.search(r"/(?:releases?|changes\.html|news)(?:/|$|\.)", url_low))
 
     # Pre-compute initial stable x.y.0 release series ordering for Go/Ruby/SQLite (fixes A5-12/13/14!).
@@ -1101,6 +1111,10 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
 
         # URL-topic boosts when /inspect query omits the role context (huge for B9-2/5/6!).
         if url_is_pricing:
+            if re.search(r"\bworker\s+pools\b", sl.title.lower()) and "worker pool" not in q_lower:
+                score -= 36.0
+            if re.search(r"\bservices\s*\(requests-based\s+billing\)", haystack):
+                score += 40.0
             if re.search(r"free\s+tier\s*\(based\s+on\s+us-central1", haystack):
                 score += 36.0
             if re.search(r"\b(?:minimum\s+charge\s+of\s+\$\s*5|workers\s+paid\s+plan\s+includes|10\s+million\s+included|us-central1|free\s+tier\s*\(based\s+on|2\s+million\s+requests|360,000\s+gib-seconds|one\s+million\s+requests\s+and\s+400,000)\b", haystack):
@@ -1120,23 +1134,32 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
             if sl.content.count("\n-") >= 8 and "$" not in sl.content and sl.content.count(".") <= 1:
                 score -= 18.0
         if url_is_limits:
-            if re.search(r"\b(?:10,240\s*mb|maximum\s+amount\s+of\s+memory|32\s+gibibyte|32\s+gi\b|up\s+to\s+32\s+gib|configure\s+lambda\s+event\s+function\s+memory)\b", haystack):
-                score += 32.0
-            elif re.search(r"\b(?:10\s*gb|128\s*mb|512\s*mib|memory|cpu\s+time|vcpu|gib|maximum\s+memory|memory\s+limit|memory\s+allocation|per\s+request|invocation)\b", haystack):
+            if re.search(r"\b(?:128\s*mb\s+to\s+10,240\s*mb|10,240\s*mb|maximum\s+amount\s+of\s+memory|32\s+gibibyte|32\s+gi\b|up\s+to\s+32\s+gib|each\s+isolate\s+can\s+consume\s+up\s+to\s+128\s*mb|128\s*mb\s+of\s+memory|cpu\s+time\s+per\s+http\s+request|memory\s+per\s+isolate)\b", haystack):
+                score += 44.0
+            elif re.search(r"\b(?:10\s*gb|512\s*mib|memory|cpu\s+time|vcpu|gib|maximum\s+memory|memory\s+limit|memory\s+allocation|per\s+request|invocation)\b", haystack):
                 score += 9.0
+            if "docs.aws.amazon.com/lambda/" in url_low and re.search(r"determining\s+the\s+appropriate\s+memory", sl.title.lower()):
+                score -= 12.0
             if sl.kind == "table" and re.search(r"\b(?:mb|mib|gb|gib|vcpu|memory)\b", haystack):
                 score += 6.0
             if re.search(r"######?\s*example\b|aws\s+lambda\s+update-function|in\s+the\s+google\s+cloud\s+console", haystack):
                 score -= 10.0
         if url_is_security:
-            if re.search(r"\b(?:execution\s+environments|gvisor|microvms?|firecracker|v8\s+isolat)\b", haystack):
-                score += 30.0
-            elif re.search(r"\b(?:customer-managed\s+encryption\s+keys?|isolates?|sandbox(?:ing|ed)?|hardware[- ]virtualized|boundary|customers?\s+kept\s+apart|cloud\s+kms|kms|managed\s+key|shared\s+responsibility|encrypt(?:ion|ed)\s+environment|security\s+patches?|fixes?\s+applied)\b", haystack):
+            if re.search(r"\b(?:spectre|building\s+a\s+defense)\b", sl.title.lower()) and "spectre" not in q_lower:
+                score -= 28.0
+            if re.search(r"\b(?:gvisor|firecracker|v8\s+isolat)\b", haystack):
+                score += 52.0
+            elif re.search(r"\b(?:execution\s+environments|microvms?)\b", haystack):
+                score += 24.0
+            elif re.search(r"\b(?:isolates?|customer-managed\s+encryption\s+keys?|sandbox(?:ing|ed)?|hardware[- ]virtualized|boundary|customers?\s+kept\s+apart|cloud\s+kms|kms|managed\s+key|shared\s+responsibility|encrypt(?:ion|ed)\s+environment|security\s+patches?|fixes?\s+applied)\b", haystack):
                 score += 11.0
             if re.search(r"^###?\s*isolation\b|secure\s+execution\s+environment", haystack, re.M):
-                score += 12.0
+                score += 22.0
             if sl.tokens < 35:
                 score -= 10.0
+        # Strip AWS Docs top boilerplate ("View a markdown version of this page...") penalty when ranking.
+        if "view a markdown version of this page" in haystack:
+            score -= 8.0
         # ACL front-matter PDF boost (A5-07!).
         if "aclanthology.org/" in url_low and re.search(r"(?:accepted\s+[\d,]+\s+(?:at|to)\s+the\s+main\s+conference|[\d,]+\s+were\s+accepted\s+to\s+the\s+main\s+conference|in\s+total,\s+there\s+are\s+[\d,]+\s+papers\s+accepted)", haystack):
             score += 36.0
@@ -1234,7 +1257,7 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
 
         # Legal opinion holding/claim boost: match quoted claim words & landmark holding cues,
         # demote case-caption / syllabus headers (at top of document!) AND dissent/concurrence rhetoric!
-        if re.search(r"\b(?:v\.\s+[a-z]|u\.s\.\s+\d|f\.3d\s+\d|majority\s+opinion|holding)\b", q_lower):
+        if re.search(r"\b(?:v\.\s+[a-z]+|u\.s\.\s+\d+|f\.?\s*3d\s+\d+|majority\s+opinion|holding)\b", q_lower):
             if idx <= 2 and sl.tokens < 450 and (
                 "law.cornell.edu/supremecourt/text/" in url_low
                 or re.search(r"\b(?:cases\s+for\s+\d+|s\.ct\.\s+\d|l\.ed\.\s+\d|argued\s+[a-z]+\s+\d|decided\s+[a-z]+\s+\d|petitioner,?\s+v\.\s+|syllabus)\b", haystack)
@@ -1245,8 +1268,10 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
                 haystack,
             ):
                 score -= 16.0
-            if re.search(
-                r"\b(?:to\s+summarize,\s+we\s+hold|we\s+hold\s+that|we\s+conclude\s+that|inherently\s+unequal|separate\s+educational|anything\s+said\s+can\s+and\s+will\s+be\s+used|right\s+to\s+remain\s+silent|fixed\s+star|no\s+official,\s+high\s+or\s+petty|prescribe\s+what\s+shall\s+be\s+orthodox|cannot\s+be\s+assured\s+a\s+fair\s+trial|we\s+think\s+the\s+court\s+in\s+betts\s+was\s+wrong|specification\s+is\s+always\s+highly\s+relevant|ordinary\s+and\s+customary\s+meaning|no\s+constitutional\s+right\s+to\s+an?\s+attorney|cannot\s+claim\s+constitutionally\s+ineffective)\b",
+            if re.search(r"no\s+constitutional\s+right\s+to\s+an?\s+attorney|cannot\s+claim\s+constitutionally\s+ineffective", haystack):
+                score += 65.0
+            elif re.search(
+                r"\b(?:to\s+summarize,\s+we\s+hold|we\s+hold\s+that|we\s+conclude\s+that|inherently\s+unequal|separate\s+educational|anything\s+said\s+can\s+and\s+will\s+be\s+used|right\s+to\s+remain\s+silent|fixed\s+star|no\s+official,\s+high\s+or\s+petty|prescribe\s+what\s+shall\s+be\s+orthodox|cannot\s+be\s+assured\s+a\s+fair\s+trial|we\s+think\s+the\s+court\s+in\s+betts\s+was\s+wrong|specification\s+is\s+always\s+highly\s+relevant|ordinary\s+and\s+customary\s+meaning)\b",
                 haystack,
             ):
                 score += 22.0

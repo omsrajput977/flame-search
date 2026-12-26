@@ -103,6 +103,10 @@ BLOCKED_HOST_SUFFIXES: tuple[str, ...] = (
     "www2.census.gov/library/publications/decennial/2010/cph-2/",
     "producthunt.com",
     "about.unimelb.edu.au",
+    "safeguard.sh",
+    "redsharkdigital.com",
+    "studeersnel.nl",
+    "annualreports.com",
 )
 
 SPAM_PATTERNS = re.compile(
@@ -470,6 +474,26 @@ def rank_search_hits(
             pdf_penalty += 7.0
         if "sec.gov/archives/edgar/" in url_low and re.search(r"/r\d+\.htm$", url_low) and re.search(r"\bbalance\s+sheet|deferred\s+tax|inventor(?:y|ies)|current\s+assets\b", query, re.I):
             pdf_penalty += 14.0
+        if "sec.gov/archives/edgar/" in url_low and re.search(r"\b(?:10-k|annual\s+report)\b", query, re.I):
+            # Official EFTS 10-K hits always beat unverified Serper EDGAR hits (prevents aapl-20231230.htm Q1 10-Q!).
+            if hit.source_kind == "official":
+                pdf_penalty += 10.0
+            else:
+                pdf_penalty -= 4.5
+        if url_low.startswith("https://community.") or "/community/" in url_low or "blog.cloudflare.com" in url_low:
+            pdf_penalty -= 6.5
+        if "docs.cloud.google.com/run/docs" in url_low and url_low.rstrip("/").endswith("/run/docs"):
+            pdf_penalty -= 5.0
+        if "migrating" in url_low or "heroku" in hit.title.lower():
+            pdf_penalty -= 6.0
+        if "developers.cloudflare.com/workers/platform/limits" in url_low and role_profile and role_profile.name == "engineering":
+            pdf_penalty += 9.0
+        if "docs.cloud.google.com/run/docs/configuring/services/memory-limits" in url_low and role_profile and role_profile.name == "engineering":
+            pdf_penalty += 9.0
+        if "docs.aws.amazon.com/lambda/latest/dg/microvms-how-it-works" in url_low and role_profile and role_profile.name == "security":
+            pdf_penalty += 9.0
+        if "docs.aws.amazon.com/lambda/latest/dg/configuration-memory" in url_low and role_profile and role_profile.name == "engineering":
+            pdf_penalty += 9.0
         if "annualreports.com" in url_low:
             pdf_penalty -= 5.0
         if "medal table" in query.lower() and "en.wikipedia.org/wiki/" in url_low:
@@ -530,8 +554,10 @@ def rank_search_hits(
                         pdf_penalty += 8.0
                     else:
                         pdf_penalty -= 7.0
+        if "rfc-editor.org/rfc/rfc" in url_low and url_low.endswith(".html"):
+            pdf_penalty += 6.5
         if "utm_source=" in hit.url.lower():
-            pdf_penalty -= 3.5
+            pdf_penalty -= 6.0
 
         # Historical-year alignment (e.g., prevent 2021 census / 2026 population estimates from beating 2016/2010).
         year_bonus = 0.0

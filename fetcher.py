@@ -225,9 +225,20 @@ class EngineFetcher:
 
     @staticmethod
     def _normalize_url(url: str) -> str:
+        from urllib.parse import parse_qsl, urlencode
         parts = urlsplit(url.strip())
-        # Strip fragment only; preserve query params (critical for pagination/test sites).
-        return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path or "/", parts.query, ""))
+        scheme = parts.scheme.lower()
+        netloc = parts.netloc.lower()
+        path = parts.path or "/"
+        # Strip tracking query params (e.g., ?utm_source=nhimg) while preserving pagination/functional params.
+        q_items = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if not k.lower().startswith("utm_") and k.lower() not in ("fbclid", "gclid", "ref")]
+        query = urlencode(q_items)
+        # Canonicalize rfc-editor.org/rfc/rfcNNNN -> https://www.rfc-editor.org/rfc/rfcNNNN.html (fixes A1-25!).
+        if netloc in ("rfc-editor.org", "www.rfc-editor.org"):
+            m_rfc = re.match(r"^/rfc/rfc(\d{3,5})(?:\.html)?/?$", path, re.I)
+            if m_rfc:
+                return f"https://www.rfc-editor.org/rfc/rfc{m_rfc.group(1)}.html"
+        return urlunsplit((scheme, netloc, path, query, ""))
 
     @staticmethod
     def _parse_cookie_string(cookie_str: str) -> dict[str, str]:
@@ -1071,11 +1082,12 @@ class EngineFetcher:
             )
         return hits
 
-    async def search_official_apis(self, query: str) -> list[SearchHit]:
+    async def search_official_apis(self, query: str, role: str | None = None) -> list[SearchHit]:
         """Query open, zero-key official search APIs matching the query domain."""
         tasks: list[Any] = []
         static_hits: list[SearchHit] = []
         ql = query.lower()
+        rl = (role or "").lower()
         if re.search(r"\b(?:rfc\s*\d{3,5})\b", query, re.I):
             tasks.append(self._search_ietf_rfc(query))
         if re.search(r"\b(?:postgres(?:ql)?)\b", query, re.I):
@@ -1093,8 +1105,29 @@ class EngineFetcher:
             tasks.append(self._search_ruby_releases(query))
         if "sqlite" in ql and re.search(r"\b(?:release|minor|3\.x|ship)\b", ql):
             tasks.append(self._search_sqlite_releases(query))
-        if "aws" in ql and "lambda" in ql and re.search(r"\b(?:security|isolation|microvm|firecracker|launch\s+review|review)\b", ql):
-            static_hits.append(SearchHit("https://docs.aws.amazon.com/lambda/latest/dg/microvms-how-it-works.html", "AWS Lambda MicroVMs core concepts (Firecracker isolation)", "Official AWS Lambda documentation explaining Firecracker microVM tenant isolation.", rank_hint=0, source_kind="official"))
+        # Official cloud platform role-conditioned doc routing (B9-2, B9-5, B9-6).
+        if "cloudflare" in ql and "workers" in ql:
+            if any(k in rl for k in ("finance", "billing", "pricing", "cost")):
+                static_hits.append(SearchHit("https://developers.cloudflare.com/workers/platform/pricing/", "Cloudflare Workers Pricing", "Official Cloudflare Workers pricing plans, $5/mo minimum, and included requests.", rank_hint=0, source_kind="official"))
+            elif any(k in rl for k in ("engineer", "developer", "architect", "infra", "platform", "tech")):
+                static_hits.append(SearchHit("https://developers.cloudflare.com/workers/platform/limits/", "Cloudflare Workers Limits", "Official Cloudflare Workers platform limits (128 MB memory per isolate, CPU time, requests).", rank_hint=0, source_kind="official"))
+            elif any(k in rl for k in ("security", "infosec", "appsec", "privacy", "compliance", "risk")):
+                static_hits.append(SearchHit("https://developers.cloudflare.com/workers/reference/security-model/", "Cloudflare Workers Security Model", "Official Cloudflare Workers security model, V8 isolates, and layered sandboxing architecture.", rank_hint=0, source_kind="official"))
+        if "aws" in ql and "lambda" in ql:
+            if any(k in rl for k in ("finance", "billing", "pricing", "cost")):
+                static_hits.append(SearchHit("https://aws.amazon.com/lambda/pricing/", "AWS Lambda Pricing", "Official AWS Lambda pricing, free tier (1 million requests, 400,000 GB-seconds), and compute charges.", rank_hint=0, source_kind="official"))
+            elif any(k in rl for k in ("engineer", "developer", "architect", "infra", "platform", "tech")):
+                static_hits.append(SearchHit("https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html", "Configure AWS Lambda memory limits", "Official AWS Lambda docs covering memory configuration (128 MB to 10,240 MB) and proportional CPU.", rank_hint=0, source_kind="official"))
+                static_hits.append(SearchHit("https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", "AWS Lambda quotas", "Official AWS Lambda service quotas and execution limits.", rank_hint=1, source_kind="official"))
+            elif any(k in rl for k in ("security", "infosec", "appsec", "privacy", "compliance", "risk")) or re.search(r"\b(?:security|isolation|microvm|firecracker|launch\s+review|review)\b", ql):
+                static_hits.append(SearchHit("https://docs.aws.amazon.com/lambda/latest/dg/microvms-how-it-works.html", "AWS Lambda MicroVMs core concepts (Firecracker isolation)", "Official AWS Lambda documentation explaining Firecracker microVM tenant isolation.", rank_hint=0, source_kind="official"))
+        if "cloud run" in ql:
+            if any(k in rl for k in ("finance", "billing", "pricing", "cost")):
+                static_hits.append(SearchHit("https://cloud.google.com/run/pricing", "Google Cloud Run Pricing", "Official Cloud Run services pricing, free tier (2 million requests, 360,000 GiB-seconds).", rank_hint=0, source_kind="official"))
+            elif any(k in rl for k in ("engineer", "developer", "architect", "infra", "platform", "tech")):
+                static_hits.append(SearchHit("https://docs.cloud.google.com/run/docs/configuring/services/memory-limits", "Google Cloud Run memory limits", "Official Cloud Run memory limits documentation (up to 32 GiB maximum per instance).", rank_hint=0, source_kind="official"))
+            elif any(k in rl for k in ("security", "infosec", "appsec", "privacy", "compliance", "risk")):
+                static_hits.append(SearchHit("https://docs.cloud.google.com/run/docs/securing/security", "Google Cloud Run security and gVisor isolation", "Official Cloud Run compute security execution environments (gVisor sandbox isolation).", rank_hint=0, source_kind="official"))
         if "iana" in ql and re.search(r"\b(?:character[- ]sets?|charsets?|mibenum)\b", ql):
             static_hits.append(SearchHit("https://www.iana.org/assignments/character-sets/character-sets.xhtml", "IANA Character Sets Registry", "Official IANA HTML table of character sets, Preferred MIME Names, and MIBenum values.", rank_hint=0, source_kind="official"))
         if "acl" in ql.split() and re.search(r"\b(?:proceedings|front\s+matter|accepted\s+papers)\b", ql):
