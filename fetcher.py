@@ -1354,25 +1354,22 @@ class EngineFetcher:
             for w in re.findall(r"[A-Za-z]{3,}", query)
             if w.lower() not in {"the", "inc", "corp", "corporation", "company", "wholesale", "form", "annual", "report", "consolidated", "balance", "sheet", "sheets", "statements", "financial", "position", "total", "current", "assets", "cash", "equivalents", "short", "term", "investments", "goodwill", "deferred", "tax", "taxes", "inventories", "inventory", "merchandise", "property", "plant", "equipment", "net", "two", "years", "and", "for", "from", "december", "june", "august", "october", "february", "march", "september", "millions", "fy2018", "fy2019", "fy2020", "fy2021", "fy2022", "fy2023", "fy2024"}
         ][:3]
-        date_windows = (
-            [f"&startdt={target_yr}-01-01&enddt={target_yr}-06-30", f"&startdt={target_yr}-07-01&enddt={target_yr + 1}-06-30"]
-            if target_yr
-            else [""]
-        )
+        # Prefer exact company match + primary 10-K filing (not exhibits or 10-Q!) matching target fiscal year.
+        def _edgar_sort_key(item: dict[str, Any]) -> tuple[int, int, int, int]:
+            src = item.get("_source") or {}
+            raw_id = str(item.get("_id") or "")
+            fn = (raw_id.split(":", 1)[1] if ":" in raw_id else "").lower()
+            names_low = " ".join(str(n) for n in (src.get("display_names") or [])).lower()
+            comp_miss = 0 if (company_tokens and company_tokens[0] in names_low) else 1
+            is_exhibit = 1 if re.search(r"(?:_d\d|10kex|ex\d|exhibit|x10q|10-q)", fn) else 0
+            form_ok = 0 if str(src.get("form") or "").upper() == "10-K" else 1
+            pe_ok = 0 if (target_yr and str(src.get("period_ending") or "").startswith(str(target_yr))) else 1
+            return (comp_miss, is_exhibit, form_ok, pe_ok)
+
         raw_hits: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
-        win_resps = await asyncio.gather(
-            *(
-                self._raw_request("GET", f"https://efts.sec.gov/LATEST/search-index?q={quote_plus(edgar_q_clean)}&forms=10-K{dw}", timeout_s=7.0)
-                for dw in date_windows
-            ),
-            return_exceptions=True,
-        )
-        for dw, wr in zip(date_windows, win_resps):
-            if isinstance(wr, tuple) and (wr[2] or wr[0] is None or wr[0].status_code >= 500) and company_tokens:
-                # EFTS occasionally 500s on verbose multi-term queries in H1 windows (e.g. Best Buy FY19); retry concise company query!
-                short_q = " ".join(company_tokens[:2])
-                wr = await self._raw_request("GET", f"https://efts.sec.gov/LATEST/search-index?q={quote_plus(short_q)}&forms=10-K{dw}", timeout_s=7.0)
+
+        def _collect(wr: Any) -> None:
             if isinstance(wr, tuple) and not wr[2] and wr[0] is not None and wr[0].status_code == 200:
                 try:
                     for h in wr[0].json().get("hits", {}).get("hits", []):
@@ -1382,28 +1379,25 @@ class EngineFetcher:
                             raw_hits.append(h)
                 except Exception:
                     pass
-        # Retry without date window if the fiscal-year windows returned nothing (e.g., unusual FY calendar).
+
+        # Query H2..H1+1 first (covers Jun-Dec FY ends: MSFT, AAPL, COST, SBUX, INTC, IBM, BA).
+        # ONLY fall back to H1 (target_yr-01-01..06-30) when no exact matching 10-K was found
+        # (covers Jan/Feb FY retail filers like Best Buy FY19 filed March 2019 without polluting IBM/INTC with prior FY!).
+        primary_dw = f"&startdt={target_yr}-07-01&enddt={target_yr + 1}-06-30" if target_yr else ""
+        wr1 = await self._raw_request("GET", f"https://efts.sec.gov/LATEST/search-index?q={quote_plus(edgar_q_clean)}&forms=10-K{primary_dw}", timeout_s=7.0)
+        _collect(wr1)
+        has_exact = any(_edgar_sort_key(h) == (0, 0, 0, 0) for h in raw_hits)
+        if target_yr and not has_exact:
+            h1_dw = f"&startdt={target_yr}-01-01&enddt={target_yr}-06-30"
+            short_q = " ".join(company_tokens[:2]) if company_tokens else edgar_q_clean
+            wr_h1 = await self._raw_request("GET", f"https://efts.sec.gov/LATEST/search-index?q={quote_plus(short_q)}&forms=10-K{h1_dw}", timeout_s=7.0)
+            _collect(wr_h1)
         if not raw_hits and target_yr:
-            resp2, _, err2 = await self._raw_request("GET", f"https://efts.sec.gov/LATEST/search-index?q={quote_plus(edgar_q_clean)}&forms=10-K", timeout_s=7.0)
-            if not err2 and resp2 is not None and resp2.status_code == 200:
-                try:
-                    raw_hits = resp2.json().get("hits", {}).get("hits", [])
-                except Exception:
-                    raw_hits = []
-        # Prefer exact company match + primary 10-K filing (not exhibits or 10-Q!) matching target fiscal year.
-        def _edgar_sort_key(item: dict[str, Any]) -> tuple[int, int, int, int]:
-            src = item.get("_source") or {}
-            raw_id = str(item.get("_id") or "")
-            fn = (raw_id.split(":", 1)[1] if ":" in raw_id else "").lower()
-            names_low = " ".join(str(n) for n in (src.get("display_names") or [])).lower()
-            comp_miss = sum(1 for tok in company_tokens[:2] if tok not in names_low) if company_tokens else 1
-            is_exhibit = 1 if re.search(r"(?:_d\d|10kex|ex\d|exhibit|x10q|10-q)", fn) else 0
-            form_ok = 0 if str(src.get("form") or "").upper() == "10-K" else 1
-            pe_ok = 0 if (target_yr and str(src.get("period_ending") or "").startswith(str(target_yr))) else 1
-            return (comp_miss, is_exhibit, form_ok, pe_ok)
+            wr2 = await self._raw_request("GET", f"https://efts.sec.gov/LATEST/search-index?q={quote_plus(edgar_q_clean)}&forms=10-K", timeout_s=7.0)
+            _collect(wr2)
 
         if raw_hits:
-            raw_hits = sorted(raw_hits[:24], key=_edgar_sort_key)
+            raw_hits = sorted(raw_hits, key=_edgar_sort_key)
         out: list[SearchHit] = []
         for idx, item in enumerate(raw_hits[:6]):
             src = item.get("_source") or {}

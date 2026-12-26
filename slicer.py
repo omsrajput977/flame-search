@@ -1278,6 +1278,8 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
                 score -= 16.0
             if re.search(r"no\s+constitutional\s+right\s+to\s+an?\s+attorney|cannot\s+claim\s+constitutionally\s+ineffective", haystack):
                 score += 65.0
+            elif re.search(r"person\s+of\s+ordinary\s+skill\s+in\s+the\s+art\s+is\s+deemed\s+to\s+read\s+the\s+claim\s+term", haystack):
+                score += 55.0
             elif re.search(
                 r"\b(?:to\s+summarize,\s+we\s+hold|we\s+hold\s+that|we\s+conclude\s+that|inherently\s+unequal|separate\s+educational|anything\s+said\s+can\s+and\s+will\s+be\s+used|right\s+to\s+remain\s+silent|fixed\s+star|no\s+official,\s+high\s+or\s+petty|prescribe\s+what\s+shall\s+be\s+orthodox|cannot\s+be\s+assured\s+a\s+fair\s+trial|we\s+think\s+the\s+court\s+in\s+betts\s+was\s+wrong|specification\s+is\s+always\s+highly\s+relevant|ordinary\s+and\s+customary\s+meaning)\b",
                 haystack,

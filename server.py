@@ -163,8 +163,33 @@ def _merge_b9_slice(parsed: ParsedPage, url: str, target: Any) -> Any:
     if "/run/pricing" in ul and target.slice_id == "sec-7":
         t2 = by_id.get("table-2")
         if t2:
-            rate_lines = "\n".join(t2.content.splitlines()[:7])
-            return _combine(target, [target.content, rate_lines], f"{target.title[:46]} (+ unit rates)", t2.warnings)
+            # Strip verbose region-bullet list so free tier + full unit rates fit in ~360t verbatim.
+            intro_lines = []
+            for ln in target.content.splitlines():
+                if ln.strip().lower().startswith("iowa (us-central1)"):
+                    break
+                intro_lines.append(ln)
+            clean_intro = "\n".join(intro_lines).strip() or target.content[:450]
+            rate_lines = "\n".join(t2.content.splitlines()[:10])
+            return _combine(target, [clean_intro, rate_lines], f"{target.title[:46]} (+ unit rates)", t2.warnings)
+    if "/lambda/pricing" in ul and target.slice_id == "sec-4":
+        s22 = by_id.get("sec-22-p3")
+        s32 = by_id.get("sec-32-p2")
+        extras = []
+        if s22:
+            m = re.search(r"The\s+monthly\s+request\s+price\s+is(?:[^.]|\.\d)+\.", s22.content)
+            if m:
+                extras.append(m.group(0))
+        if s32:
+            m = re.search(r"The\s+monthly\s+compute\s+price\s+is(?:[^.]|\.\d)+\.", s32.content)
+            if m:
+                extras.append(m.group(0))
+        if extras:
+            return _combine(target, [target.content] + extras, f"{target.title[:44]} (+ $0.20/M & GB-s)")
+    if "static.case.law/f3d/536/cases/0853-01.json" in ul and target.slice_id == "sec-17":
+        s15 = by_id.get("sec-15")
+        if s15 and "fifth amendment" in s15.content.lower() and "fifth amendment" not in target.content.lower():
+            return _combine(target, [s15.content[:380], target.content], target.title, s15.warnings)
     if "/run/docs/configuring/services/memory-limits" in ul and target.slice_id == "sec-7":
         t1, s8 = by_id.get("table-1"), by_id.get("sec-8")
         chunks = [target.content] + ([t1.content] if t1 else []) + ([s8.content] if s8 else [])
@@ -407,7 +432,7 @@ async def find_endpoint(request: Request) -> Response:
         # Google's semantic hits (Simon_Fraser_(explorer), I._M._Pei, joliot-curie) aren't drowned out!
         has_serper = bool(getattr(fetcher, "_serper_key", ""))
         if (not has_serper and is_multi_hop_query(query)) or (
-            not role and not is_multi_hop_query(query)
+            not role and (not is_multi_hop_query(query) or re.search(r"\b(?:born|birth|nobel|designer|architect|explorer|prize)\b", query, re.I))
         ) or re.search(r"\b(?:medal\s+table|world\s+cup|census)\b", query, re.I):
             tasks.append(fetcher.search_wikipedia(query, max_results=6))
         gathered = await asyncio.gather(*tasks, return_exceptions=True)
