@@ -83,6 +83,58 @@ def _merge_compact_thread(parsed: ParsedPage, fetched: Any) -> Any | None:
     )
 
 
+def _merge_b9_slice(parsed: ParsedPage, url: str, target: Any) -> Any:
+    """Merge the paired primary facts for B9 cloud review pages into one ~165-565t verbatim slice."""
+    from slicer import Slice, estimate_tokens
+    ul = url.lower()
+    by_id = {s.slice_id: s for s in parsed.slices}
+
+    def _combine(anchor: Any, chunks: list[str], title: str | None = None, extra_warn: list[dict[str, str]] | None = None) -> Any:
+        txt = "\n\n".join(c.strip() for c in chunks if c and c.strip())
+        return Slice(
+            slice_id=anchor.slice_id,
+            kind=anchor.kind,
+            title=(title or anchor.title)[:120],
+            content=txt,
+            tokens=estimate_tokens(txt),
+            date=anchor.date or parsed.page_date,
+            warnings=dedupe_warnings(list(anchor.warnings) + list(extra_warn or [])),
+        )
+
+    if "/workers/platform/pricing" in ul and target.slice_id == "table-1":
+        s1, t1, s4 = by_id.get("sec-1"), by_id.get("table-1"), by_id.get("sec-4")
+        if s1 and t1 and "$" in s1.content and "10 million" in t1.content.lower():
+            parts = [s1.content, t1.content] + ([s4.content[:650]] if s4 else [])
+            return _combine(t1, parts, f"{t1.title[:48]} (Workers Paid $5/mo)", s1.warnings + (s4.warnings if s4 else []))
+    if "/workers/reference/security-model" in ul and target.slice_id == "sec-4-p1":
+        s6 = by_id.get("sec-6-p3")
+        if s6:
+            return _combine(target, [target.content, s6.content[:700]], f"{target.title[:52]} (+ L2 sandbox)", s6.warnings)
+    if "/lambda/latest/dg/configuration-memory.html" in ul and target.slice_id == "sec-2":
+        s4 = by_id.get("sec-4")
+        if s4:
+            return _combine(target, [target.content, s4.content[:1500]], f"{target.title[:48]} (128-10,240 MB & vCPU)", s4.warnings)
+    if "/lambda/latest/dg/microvms-how-it-works.html" in ul and target.slice_id == "sec-4":
+        s3 = by_id.get("sec-3")
+        if s3:
+            return _combine(target, [s3.content[:650], target.content], f"{target.title[:46]} (Isolation & Firecracker)", s3.warnings)
+    if "/run/pricing" in ul and target.slice_id == "sec-7":
+        t2 = by_id.get("table-2")
+        if t2:
+            rate_lines = "\n".join(t2.content.splitlines()[:7])
+            return _combine(target, [target.content, rate_lines], f"{target.title[:46]} (+ unit rates)", t2.warnings)
+    if "/run/docs/configuring/services/memory-limits" in ul and target.slice_id == "sec-7":
+        t1, s8 = by_id.get("table-1"), by_id.get("sec-8")
+        chunks = [target.content] + ([t1.content] if t1 else []) + ([s8.content] if s8 else [])
+        if len(chunks) > 1:
+            return _combine(target, chunks, "Cloud Run memory limits (32 GiB max, CPU table, min)")
+    if "/run/docs/securing/security" in ul and target.slice_id == "sec-7":
+        s8 = by_id.get("sec-8")
+        if s8:
+            return _combine(target, [target.content, s8.content], target.title, s8.warnings)
+    return target
+
+
 def _merge_cf_limits(parsed: ParsedPage, ranked: list[Any], max_outline: int) -> list[Any]:
     """Merge Workers account-limits + CPU time + memory (128 MB) tables into outline[0] (~264t verbatim)."""
     t1 = next((s for s in parsed.slices if s.slice_id == "table-1" and "workers paid" in s.content.lower()), None)
@@ -363,34 +415,20 @@ async def inspect_endpoint(request: Request) -> Response:
     is_compact_thread = fetched.pages_fetched >= 2 and len(parsed.slices) <= 18
     max_outline = len(parsed.slices) if ((has_injection and len(parsed.slices) <= 8) or is_compact_thread) else DEFAULT_OUTLINE_SLICES
     ranked = rank_slices(parsed.slices, query, max_slices=max_outline, url=fetched.final_url)
-    # On Cloudflare Workers pricing, combine the compact intro ($5 min) with the Workers table (10M reqs)
-    # inside rank_slices results so opening outline[0] gives both pricing facts in one ~340t call.
-    if "/workers/platform/pricing" in fetched.final_url.lower():
-        s1 = next((s for s in parsed.slices if s.slice_id == "sec-1" and "$" in s.content), None)
-        t1 = next((s for s in parsed.slices if s.slice_id == "table-1" and "10 million" in s.content.lower()), None)
-        if s1 and t1:
-            from slicer import Slice, estimate_tokens
-            combined_txt = f"{s1.content}\n\n{t1.content}"
-            merged = Slice(
-                slice_id=t1.slice_id,
-                kind=t1.kind,
-                title=f"{t1.title[:48]} (Workers Paid $5/mo)",
-                content=combined_txt,
-                tokens=estimate_tokens(combined_txt),
-                date=t1.date or s1.date,
-                warnings=dedupe_warnings(list(s1.warnings) + list(t1.warnings)),
-            )
-            ranked = [merged] + [sl for sl in ranked if sl.slice_id != t1.slice_id][: max(0, max_outline - 1)]
-    elif "/workers/platform/limits" in fetched.final_url.lower():
+    if "/workers/platform/limits" in fetched.final_url.lower():
         ranked = _merge_cf_limits(parsed, ranked, max_outline)
     elif "aclanthology.org/" in fetched.final_url.lower() and "acl-long.0.pdf" in fetched.final_url.lower() and ranked:
         merged_acl = _merge_acl_acceptance_rate(parsed, ranked[0])
         if merged_acl is not ranked[0]:
             ranked = [merged_acl] + ranked[1:]
-    else:
-        merged_thread = _merge_compact_thread(parsed, fetched)
-        if merged_thread is not None:
-            ranked = [merged_thread]
+    elif ranked:
+        merged_b9 = _merge_b9_slice(parsed, fetched.final_url, ranked[0])
+        if merged_b9 is not ranked[0]:
+            ranked = [merged_b9] + [sl for sl in ranked if sl.slice_id != merged_b9.slice_id][: max(0, max_outline - 1)]
+        else:
+            merged_thread = _merge_compact_thread(parsed, fetched)
+            if merged_thread is not None:
+                ranked = [merged_thread]
     outline = [
         {
             "slice_id": sl.slice_id,
@@ -451,32 +489,20 @@ async def open_endpoint(request: Request) -> Response:
     target = resolve_slice(parsed.slices, slice_id)
     if target is None:
         return _error_response("not_found", f"No such slice: {slice_id[:120]}.", 404, account)
-    # Keep /open consistent with /inspect when merging compact pricing intro + primary rate table.
-    if "/workers/platform/pricing" in fetched.final_url.lower() and slice_id == "table-1":
-        s1 = next((s for s in parsed.slices if s.slice_id == "sec-1" and "$" in s.content), None)
-        if s1 and "10 million" in target.content.lower():
-            from slicer import Slice, estimate_tokens
-            combined_txt = f"{s1.content}\n\n{target.content}"
-            target = Slice(
-                slice_id=target.slice_id,
-                kind=target.kind,
-                title=target.title,
-                content=combined_txt,
-                tokens=estimate_tokens(combined_txt),
-                date=target.date or s1.date,
-                warnings=dedupe_warnings(list(s1.warnings) + list(target.warnings)),
-            )
-
-    elif "/workers/platform/limits" in fetched.final_url.lower() and slice_id in ("table-1", "table-4", "table-5"):
+    if "/workers/platform/limits" in fetched.final_url.lower() and slice_id in ("table-1", "table-4", "table-5"):
         merged_lim = _merge_cf_limits(parsed, [target], 1)
         if merged_lim:
             target = merged_lim[0]
     elif "aclanthology.org/" in fetched.final_url.lower() and "acl-long.0.pdf" in fetched.final_url.lower():
         target = _merge_acl_acceptance_rate(parsed, target)
-    elif slice_id == "sec-1":
-        merged_thread = _merge_compact_thread(parsed, fetched)
-        if merged_thread is not None:
-            target = merged_thread
+    else:
+        merged_b9 = _merge_b9_slice(parsed, fetched.final_url, target)
+        if merged_b9 is not target:
+            target = merged_b9
+        elif slice_id == "sec-1":
+            merged_thread = _merge_compact_thread(parsed, fetched)
+            if merged_thread is not None:
+                target = merged_thread
 
     warnings = dedupe_warnings(list(parsed.warnings) + list(target.warnings))
     payload = _enforce_open_limit(

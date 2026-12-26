@@ -896,18 +896,20 @@ def _build_filtered_table_slice(sl: Slice, query: str) -> tuple[Slice | None, in
     if not selectors:
         return None, 0
 
+    extra_set = set(extra_idents)
     matched: list[tuple[int, int, str]] = []
     for idx, row in enumerate(data_rows):
         low = row.lower()
-        hits = sum(1 for sel in selectors if re.search(r"(?<![a-z0-9])" + re.escape(sel) + r"(?![a-z0-9])", low))
+        hits = sum((3 if sel in extra_set else 1) for sel in selectors if re.search(r"(?<![a-z0-9])" + re.escape(sel) + r"(?![a-z0-9])", low))
         if hits:
             matched.append((hits, idx, row))
     if not matched or len(matched) >= len(data_rows):
         return None, 0
 
-    # Keep the best-matching rows (max 6 rows), always retaining top year/unit header rows when present!
+    # Keep the best-matching rows (max 8 for financial/general so "Total current assets" is never dropped!),
+    # always retaining top year/unit header rows when present.
     matched.sort(key=lambda x: (-x[0], x[1]))
-    chosen_idxs = [idx for _, idx, _ in matched[:6]]
+    chosen_idxs = [idx for _, idx, _ in matched[:8]]
     for hdr_i in (0, 1):
         if hdr_i < len(data_rows) and hdr_i not in chosen_idxs:
             if re.search(r"\b(?:19\d{2}|20\d{2}|in\s+millions|in\s+thousands|as\s+of)\b", data_rows[hdr_i], re.I) and not re.search(r"\d{1,3},\d{3}", data_rows[hdr_i]):
@@ -1214,6 +1216,8 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
                 if re.search(r"\|\s*(?:state|province|rank)\b", haystack) and re.search(r"\bpopulation\b", haystack) and re.search(r"\d{1,3},\d{3},\d{3}|\d{3},\d{3}", haystack):
                     score += 6.5
             if wants_financial:
+                if re.search(r"\b(?:gross\s+amounts\s+recognized|gross\s+amounts\s+offset|derivative\s+financial\s+instruments)\b", haystack):
+                    score -= 32.0
                 num_hits = len(re.findall(r"\b\d{1,3}(?:,\d{3})+\b|\$\s*\d", sl.content))
                 bs_terms = len(re.findall(r"\b(?:total\s+assets|total\s+current\s+assets|cash\s+and\s+cash|inventories|inventory|goodwill|property,?\s+plant|deferred\s+tax|liabilities|equity|consolidated\s+balance)\b", haystack))
                 if num_hits >= 3 and bs_terms >= 2:
@@ -1322,15 +1326,19 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
                 if h_toks and any(w in q_tokens for w in h_toks):
                     score += 7.5
 
-        # Strongly penalize doc-site breadcrumb/nav header stubs (fixes AWS Lambda, Cloud Run, SQLite, Ruby nav sec-1!).
+        # Strongly penalize doc-site breadcrumb/nav/bot-check header stubs (AWS, Cloud Run, SQLite, Ruby, Nobel, NPS, PMC!).
         if sl.kind == "section" and (
             sl.content.lower().lstrip().startswith("view a markdown version of this page")
             or sl.content.lower().lstrip().startswith("small. fast. reliable.")
+            or "navigate to:\n\nsummary" in haystack
+            or bool(re.search(r"navigate\s+to:\s*summary", haystack))
+            or "an official website of the united states government" in haystack
+            or "checking your browser before accessing" in haystack
             or ("български" in haystack and "português" in haystack)
             or bool(re.match(r"^\s*-\s*home\s*\n+\s*-\s*documentation\b", sl.content.lower()))
             or (sl.tokens < 85 and sl.content.count(".") <= 1 and len(sl.content.splitlines()) >= 3 and "documentation" in haystack and not re.search(r"\b(?:mb|gb|gib|\$|million)\b", haystack))
         ):
-            score -= 18.0
+            score -= 30.0
         # Strongly penalize any tiny heading-only / metadata stub slice so BM25 never ranks it over real content.
         if sl.kind == "section" and (_is_heading_only(sl.content) or sl.tokens <= 12):
             score -= 10.0

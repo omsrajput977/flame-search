@@ -1370,7 +1370,7 @@ class EngineFetcher:
         company_tokens = [
             w.lower()
             for w in re.findall(r"[A-Za-z]{3,}", query)
-            if w.lower() not in {"the", "inc", "corp", "corporation", "company", "form", "annual", "report", "consolidated", "balance", "sheet", "sheets", "statements", "financial", "position", "total", "current", "assets", "cash", "equivalents", "short", "term", "investments", "goodwill", "deferred", "tax", "taxes", "inventories", "inventory", "property", "plant", "equipment", "net", "two", "years", "and", "for", "from", "december", "june", "august", "october", "february", "march", "september", "millions", "fy2018", "fy2019", "fy2020", "fy2021", "fy2022", "fy2023", "fy2024"}
+            if w.lower() not in {"the", "inc", "corp", "corporation", "company", "wholesale", "form", "annual", "report", "consolidated", "balance", "sheet", "sheets", "statements", "financial", "position", "total", "current", "assets", "cash", "equivalents", "short", "term", "investments", "goodwill", "deferred", "tax", "taxes", "inventories", "inventory", "merchandise", "property", "plant", "equipment", "net", "two", "years", "and", "for", "from", "december", "june", "august", "october", "february", "march", "september", "millions", "fy2018", "fy2019", "fy2020", "fy2021", "fy2022", "fy2023", "fy2024"}
         ][:3]
 
         def _edgar_sort_key(item: dict[str, Any]) -> tuple[int, int, int, int]:
