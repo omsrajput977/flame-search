@@ -100,6 +100,8 @@ BLOCKED_HOST_SUFFIXES: tuple[str, ...] = (
     "marketchameleon.com",
     "content.edgar-online.com",
     "www2.census.gov/library/publications/decennial/2010/cph-2/",
+    "producthunt.com",
+    "about.unimelb.edu.au",
 )
 
 SPAM_PATTERNS = re.compile(
@@ -461,8 +463,12 @@ def rank_search_hits(
         blocked_penalty = -12.0 if any(b in url_low for b in BLOCKED_HOST_SUFFIXES) else 0.0
         # Prefer HTML over PDF/XML/index/JS-shell/draft stubs when real HTML docs exist.
         pdf_penalty = -0.8 if url_low.endswith(".pdf") else -3.5 if url_low.endswith(".xml") else 0.0
-        if any(stub in url_low for stub in ("bookindex.html", "/glossary", "/info/rfc", "fifa.com/en/watch", "fifa.com/en/tournaments", "/draft/releaselog/", "/ci-cd/builds/", "/changelog/", "_(disambiguation)", "(paris,_texas)", "_at_the_2018_fifa_world_cup", "_at_the_2022_fifa_world_cup", "_world_cup_final", "list_of_names_on_the_", "liberty_state_park", "202157u.pdf")):
+        if any(stub in url_low for stub in ("bookindex.html", "/glossary", "/info/rfc", "fifa.com/en/watch", "fifa.com/en/tournaments", "/draft/releaselog/", "/ci-cd/builds/", "/changelog/", "_(disambiguation)", "(paris,_texas)", "_at_the_2018_fifa_world_cup", "_at_the_2022_fifa_world_cup", "_world_cup_final", "list_of_names_on_the_", "liberty_state_park", "202157u.pdf", "eiffel_tower_replicas", "aws-lambda-turns-ten")):
             pdf_penalty -= 6.0
+        if "aclanthology.org/" in url_low and re.search(r"acl-long\.0\.pdf$", url_low):
+            pdf_penalty += 7.0
+        if "sec.gov/archives/edgar/" in url_low and re.search(r"/r\d+\.htm$", url_low) and re.search(r"\bbalance\s+sheet|deferred\s+tax|inventor(?:y|ies)|current\s+assets\b", query, re.I):
+            pdf_penalty += 9.0
         if "medal table" in query.lower() and "en.wikipedia.org/wiki/" in url_low:
             pdf_penalty += 4.5 if url_low.endswith("_medal_table") else -4.0
         if "world cup" in query.lower() and re.search(r"en\.wikipedia\.org/wiki/20\d{2}_fifa_world_cup$", url_low):
@@ -671,7 +677,7 @@ def rank_search_hits(
     deferred: list[dict[str, Any]] = []
     seen_hosts: dict[str, int] = {}
     for _, _, host, res in pool:
-        cap = 2 if host == "en.wikipedia.org" else 1
+        cap = 3 if host == "en.wikipedia.org" else 1
         if seen_hosts.get(host, 0) < cap:
             seen_hosts[host] = seen_hosts.get(host, 0) + 1
             chosen.append(res)

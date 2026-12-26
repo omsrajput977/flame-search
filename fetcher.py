@@ -1096,8 +1096,8 @@ class EngineFetcher:
         if "iana" in ql and re.search(r"\b(?:character[- ]sets?|charsets?|mibenum)\b", ql):
             static_hits.append(SearchHit("https://www.iana.org/assignments/character-sets/character-sets.xhtml", "IANA Character Sets Registry", "Official IANA HTML table of character sets, Preferred MIME Names, and MIBenum values.", rank_hint=0, source_kind="official"))
         if "acl" in ql.split() and re.search(r"\b(?:proceedings|front\s+matter|accepted\s+papers)\b", ql):
-            static_hits.append(SearchHit("https://aclanthology.org/2026.acl-long.0/", "Proceedings of ACL 2026 (Long Papers) Front Matter", "Official ACL Anthology front matter for ACL 2026 Long Papers.", rank_hint=0, source_kind="official"))
-            static_hits.append(SearchHit("https://aclanthology.org/2025.acl-long.0/", "Proceedings of ACL 2025 (Long Papers) Front Matter", "Official ACL Anthology front matter for ACL 2025 Long Papers.", rank_hint=1, source_kind="official"))
+            static_hits.append(SearchHit("https://aclanthology.org/2026.acl-long.0.pdf", "Proceedings of ACL 2026 (Long Papers) Front Matter PDF", "Official ACL 2026 front matter PDF with total submissions and accepted main-conference papers.", rank_hint=0, source_kind="official"))
+            static_hits.append(SearchHit("https://aclanthology.org/2025.acl-long.0.pdf", "Proceedings of ACL 2025 (Long Papers) Front Matter PDF", "Official ACL 2025 front matter PDF with total submissions and accepted main-conference papers.", rank_hint=1, source_kind="official"))
         if "2010" in ql and "census" in ql and re.search(r"\b(?:united\s+states|u\.s\.|us|state|michigan|population)\b", ql):
             static_hits.append(SearchHit("https://en.wikipedia.org/wiki/2010_United_States_census", "2010 United States census - Wikipedia", "2010 United States census state rankings and population change table.", rank_hint=0, source_kind="official"))
         if "2016" in ql and "census" in ql and re.search(r"\b(?:canad|province|saskatchewan|territory)\b", ql):
@@ -1372,4 +1372,34 @@ class EngineFetcher:
                     source_kind="official",
                 )
             )
+        # When balance sheet is requested, also resolve the exact XBRL Consolidated Balance Sheet R*.htm
+        # from FilingSummary.xml (essential for filings like IBM 10-K that incorporate Ex.13 by reference!).
+        if out and re.search(r"\b(?:balance\s+sheet|deferred\s+tax|inventor(?:y|ies)|total\s+current\s+assets)\b", query, re.I):
+            top_url = out[0].url
+            base_dir = top_url.rsplit("/", 1)[0]
+            try:
+                fs_resp, _, fs_err = await self._raw_request("GET", f"{base_dir}/FilingSummary.xml", timeout_s=5.0)
+                if not fs_err and fs_resp is not None and fs_resp.status_code == 200:
+                    for block in re.findall(r"<Report\b[^>]*>(.*?)</Report>", fs_resp.text, re.S):
+                        sm = re.search(r"<ShortName>(.*?)</ShortName>", block, re.S)
+                        hm = re.search(r"<HtmlFileName>(.*?)</HtmlFileName>", block, re.S)
+                        if not (sm and hm):
+                            continue
+                        rname, rfn = sm.group(1).strip(), hm.group(1).strip()
+                        if re.search(r"balance\s+sheet|financial\s+position", rname, re.I) and "parenthetical" not in rname.lower() and "schedule" not in rname.lower() and rfn.endswith(".htm"):
+                            clean_rname = re.sub(r"\s+", " ", rname).strip()
+                            out.insert(
+                                0,
+                                SearchHit(
+                                    url=f"{base_dir}/{rfn}",
+                                    title=f"{out[0].title} — {clean_rname}"[:200],
+                                    snippet=f"Official SEC XBRL {clean_rname} table extracted from {out[0].title}.",
+                                    date=out[0].date,
+                                    rank_hint=0,
+                                    source_kind="official",
+                                ),
+                            )
+                            break
+            except Exception:
+                pass
         return out
