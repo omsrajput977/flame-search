@@ -44,3 +44,4 @@ bash run-benchmark.sh
 | v4 | 7 / 55 | 3,018 | Killed heading-only ghost slices, 100% B3 & B6 |
 | v5 | 15 / 55 | 2,699 | `<dt>`/`<dd>` glue, identifier boost, stub demotion |
 | v6 | 16 / 55 | 2,094 | Verbatim row-filtered table slices (`43–77t`) |
+| v7 | 19 / 55 | 1,169 | Compact top-3 `/find` & top-5 `/inspect` (`498 B` avg), 6/8 on B7 |
