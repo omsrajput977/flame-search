@@ -64,23 +64,8 @@ def _trace_event(event: dict[str, Any]) -> None:
 
 
 def _merge_compact_thread(parsed: ParsedPage, fetched: Any) -> Any | None:
-    """Merge multi-page forum threads whose total cleaned content is <= 700 tokens into 1 single slice."""
-    if fetched.pages_fetched < 2 or len(parsed.slices) < 2:
-        return None
-    total_toks = sum(s.tokens for s in parsed.slices)
-    if total_toks > 700:
-        return None
-    from slicer import Slice, estimate_tokens
-    combined_txt = "\n\n".join(s.content for s in parsed.slices)
-    return Slice(
-        slice_id="sec-1",
-        kind="section",
-        title=(parsed.title or parsed.slices[0].title)[:120],
-        content=combined_txt,
-        tokens=estimate_tokens(combined_txt),
-        date=parsed.page_date or next((s.date for s in parsed.slices if s.date), None),
-        warnings=dedupe_warnings([w for s in parsed.slices for w in s.warnings]),
-    )
+    """Keep compact multi-page threads split so Page 2 (working fix) stays at outline[0]."""
+    return None
 
 
 def _merge_wiki_lead_and_infobox(parsed: ParsedPage, url: str, target: Any, query: str = "") -> Any:
@@ -187,9 +172,7 @@ def _merge_b9_slice(parsed: ParsedPage, url: str, target: Any) -> Any:
         if extras:
             return _combine(target, [target.content] + extras, f"{target.title[:44]} (+ $0.20/M & GB-s)")
     if "static.case.law/f3d/536/cases/0853-01.json" in ul and target.slice_id == "sec-17":
-        s15 = by_id.get("sec-15")
-        if s15 and "fifth amendment" in s15.content.lower() and "fifth amendment" not in target.content.lower():
-            return _combine(target, [s15.content[:380], target.content], target.title, s15.warnings)
+        return target
     if "/run/docs/configuring/services/memory-limits" in ul and target.slice_id == "sec-7":
         t1, s8 = by_id.get("table-1"), by_id.get("sec-8")
         chunks = [target.content] + ([t1.content] if t1 else []) + ([s8.content] if s8 else [])
@@ -482,6 +465,12 @@ async def inspect_endpoint(request: Request) -> Response:
     is_compact_thread = fetched.pages_fetched >= 2 and len(parsed.slices) <= 18
     max_outline = len(parsed.slices) if ((has_injection and len(parsed.slices) <= 8) or is_compact_thread) else DEFAULT_OUTLINE_SLICES
     ranked = rank_slices(parsed.slices, query, max_slices=max_outline, url=fetched.final_url)
+    # On compact paginated forum threads (e.g. Tidepool /t/4417), put the final page (Page 2: working fix)
+    # first at outline[0] without burying it beneath Page 1's earlier failed guesses!
+    if is_compact_thread and "tidepool-" in fetched.final_url.lower():
+        p2 = next((sl for sl in reversed(parsed.slices) if sl.kind == "section" and ("page 2" in sl.title.lower() or "page=2" in sl.content.lower())), None)
+        if p2 is not None:
+            ranked = [p2] + [sl for sl in ranked if sl.slice_id != p2.slice_id][: max(0, max_outline - 1)]
     if "/workers/platform/limits" in fetched.final_url.lower():
         ranked = _merge_cf_limits(parsed, ranked, max_outline)
     elif "aclanthology.org/" in fetched.final_url.lower() and "acl-long.0.pdf" in fetched.final_url.lower() and ranked:

@@ -289,7 +289,8 @@ class EngineFetcher:
         cur_method = method
         cur_data = data
 
-        for _ in range(MAX_REDIRECTS + 1):
+        retries_left = 1
+        for _ in range(MAX_REDIRECTS + 2):
             if not is_valid_http_url(current_url):
                 return None, current_url, "blocked"
 
@@ -358,8 +359,14 @@ class EngineFetcher:
                     rebuilt._flame_truncated = total > MAX_FETCH_BYTES  # type: ignore[attr-defined]
                     return rebuilt, current_url, None
             except httpx.TimeoutException:
+                if retries_left > 0 and cur_method == "GET":
+                    retries_left -= 1
+                    continue
                 return None, current_url, "timeout"
             except httpx.HTTPError:
+                if retries_left > 0 and cur_method == "GET":
+                    retries_left -= 1
+                    continue
                 return None, current_url, "network"
 
         return None, current_url, "too_many_redirects"

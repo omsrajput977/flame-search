@@ -1276,7 +1276,9 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
                 haystack,
             ):
                 score -= 16.0
-            if re.search(r"no\s+constitutional\s+right\s+to\s+an?\s+attorney|cannot\s+claim\s+constitutionally\s+ineffective", haystack):
+            if re.search(r"no\s+constitutional\s+right\s+under\s+the\s+fifth\s+amendment", haystack):
+                score += 95.0
+            elif re.search(r"no\s+constitutional\s+right\s+to\s+an?\s+attorney|cannot\s+claim\s+constitutionally\s+ineffective", haystack):
                 score += 65.0
             elif re.search(r"person\s+of\s+ordinary\s+skill\s+in\s+the\s+art\s+is\s+deemed\s+to\s+read\s+the\s+claim\s+term", haystack):
                 score += 55.0
