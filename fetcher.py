@@ -138,8 +138,6 @@ def extract_wiki_query(query: str) -> str:
         "the", "and", "for", "with", "that", "this", "from", "was", "were", "are",
         "her", "his", "their", "then", "than", "into", "not", "but", "both", "each",
         "how", "many", "what", "when", "where", "which", "who", "whose", "give", "use",
-        "male", "female", "woman", "born", "birth", "date", "year", "daughter", "mother",
-        "laureate", "previous", "co-laureate", "recipient", "co-recipient",
     }
     words = [w for w in cleaned.split() if len(w) > 2 and w.lower() not in stop]
     return " ".join(list(dict.fromkeys(words))[:7]) or q[:80]

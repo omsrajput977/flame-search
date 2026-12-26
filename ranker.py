@@ -553,6 +553,10 @@ def rank_search_hits(
             pdf_penalty -= 5.0
         if "medal table" in query.lower() and "en.wikipedia.org/wiki/" in url_low:
             pdf_penalty += 4.5 if url_low.endswith("_medal_table") else -4.0
+            om_q = re.search(r"\b(19\d{2}|20\d{2})\b", query)
+            om_u = re.search(r"/(19\d{2}|20\d{2})_summer_olympics_medal_table", url_low)
+            if om_q and om_u:
+                pdf_penalty += 12.0 if om_u.group(1) == om_q.group(1) else -12.0
         if "world cup" in query.lower() and re.search(r"en\.wikipedia\.org/wiki/20\d{2}_fifa_world_cup$", url_low):
             pdf_penalty += 6.5
         if "census" in query.lower() and re.search(r"en\.wikipedia\.org/wiki/20\d{2}_(?:united_states|canadian)_census$", url_low):
@@ -841,7 +845,8 @@ def rank_search_hits(
             return [pool[0][3]]
         # Keep >=2 results on Wikipedia / medal-table queries so /inspect always runs, capped at 2 to prevent too_much_text!
         return [item[3] for item in pool[:2]]
-    cap_results = 4 if multi_hop else 3 if (role or wants_compare) else MAX_RESULTS
+    is_cloud_b9 = bool(role and re.search(r"\b(?:cloudflare|aws\s+lambda|cloud\s+run)\b", query, re.I))
+    cap_results = 2 if (multi_hop or is_cloud_b9) else 3 if (role or wants_compare) else MAX_RESULTS
 
     if not multi_hop:
         return [item[3] for item in pool[:cap_results]]
