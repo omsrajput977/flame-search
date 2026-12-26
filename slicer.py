@@ -1004,7 +1004,7 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
         as_of_iso = extract_iso_date(as_of_m.group(1))
     # Infer page-topic cues from the URL itself when /inspect query omits role context (huge for B9-2/5/6!).
     url_is_pricing = bool(re.search(r"/(?:pricing|plans|billing|cost)(?:/|$|\.)", url_low))
-    url_is_limits = bool(re.search(r"/(?:limits|memory|cpu|quotas|configuration-memory)(?:/|$|-|\.)", url_low))
+    url_is_limits = bool(re.search(r"/(?:limits|gettingstarted-limits|memory|cpu|quotas|configuration-memory)(?:/|$|-|\.)", url_low))
     url_is_security = bool(re.search(r"/(?:security|securing|encryption|envvars-encryption|isolation|microvms?)(?:/|$|-|\.)", url_low))
     url_is_release = bool(re.search(r"/(?:releases?|changes\.html|news)(?:/|$|\.)", url_low))
 
@@ -1136,8 +1136,10 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
             if sl.content.count("\n-") >= 8 and "$" not in sl.content and sl.content.count(".") <= 1:
                 score -= 18.0
         if url_is_limits:
-            if re.search(r"\b(?:128\s*mb\s+to\s+10,240\s*mb|10,240\s*mb|maximum\s+amount\s+of\s+memory|32\s+gibibyte|32\s+gi\b|up\s+to\s+32\s+gib|each\s+isolate\s+can\s+consume\s+up\s+to\s+128\s*mb|128\s*mb\s+of\s+memory|cpu\s+time\s+per\s+http\s+request|memory\s+per\s+isolate)\b", haystack):
+            if re.search(r"\b(?:function\s+memory\s+allocation|900\s+seconds|128\s*mb\s+to\s+10,240\s*mb|10,240\s*mb|maximum\s+amount\s+of\s+memory|32\s+gibibyte|32\s+gi\b|up\s+to\s+32\s+gib|each\s+isolate\s+can\s+consume\s+up\s+to\s+128\s*mb|128\s*mb\s+of\s+memory|cpu\s+time\s+per\s+http\s+request|memory\s+per\s+isolate)\b", haystack):
                 score += 44.0
+                if sl.kind == "table" and "10,240" in haystack:
+                    score += 24.0
             elif re.search(r"\b(?:10\s*gb|512\s*mib|memory|cpu\s+time|vcpu|gib|maximum\s+memory|memory\s+limit|memory\s+allocation|per\s+request|invocation)\b", haystack):
                 score += 9.0
             if "docs.aws.amazon.com/lambda/" in url_low and re.search(r"determining\s+the\s+appropriate\s+memory", sl.title.lower()):

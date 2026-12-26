@@ -125,6 +125,11 @@ BLOCKED_HOST_SUFFIXES: tuple[str, ...] = (
     "cloudburn.io",
     "hoop.dev",
     "aquilax.ai",
+    "jeeviacademy.com",
+    "setkernel.com",
+    "go-cloud.io",
+    "sarthaks.com",
+    "everythingcloud.com",
 )
 
 SPAM_PATTERNS = re.compile(

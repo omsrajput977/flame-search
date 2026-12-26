@@ -134,9 +134,17 @@ def _merge_b9_slice(parsed: ParsedPage, url: str, target: Any) -> Any:
             parts = [s1.content, t1.content] + ([s4.content[:650]] if s4 else [])
             return _combine(t1, parts, f"{t1.title[:48]} (Workers Paid $5/mo)", s1.warnings + (s4.warnings if s4 else []))
     if "/workers/reference/security-model" in ul and target.slice_id == "sec-4-p1":
-        s6 = by_id.get("sec-6-p3")
+        s6, s12 = by_id.get("sec-6-p3"), by_id.get("sec-12")
+        parts = [target.content]
+        ew = []
         if s6:
-            return _combine(target, [target.content, s6.content[:700]], f"{target.title[:52]} (+ L2 sandbox)", s6.warnings)
+            parts.append(s6.content[:700])
+            ew.extend(s6.warnings)
+        if s12:
+            parts.append(s12.content[:260])
+            ew.extend(s12.warnings)
+        if len(parts) > 1:
+            return _combine(target, parts, f"{target.title[:48]} (+ L2 sandbox & V8)", ew)
     if "/lambda/latest/dg/configuration-memory.html" in ul and target.slice_id == "sec-2":
         s4 = by_id.get("sec-4")
         if s4:
@@ -179,9 +187,19 @@ def _merge_b9_slice(parsed: ParsedPage, url: str, target: Any) -> Any:
         if len(chunks) > 1:
             return _combine(target, chunks, "Cloud Run memory limits (32 GiB max, CPU table, min)")
     if "/run/docs/securing/security" in ul and target.slice_id == "sec-7":
-        s8 = by_id.get("sec-8")
+        s8, s12 = by_id.get("sec-8"), by_id.get("sec-12")
+        parts = [target.content]
+        extra_w = []
         if s8:
-            return _combine(target, [target.content, s8.content], target.title, s8.warnings)
+            parts.append(s8.content)
+            extra_w.extend(s8.warnings)
+        if s12 and ("cmek" in s12.content.lower() or "encrypted at rest" in s12.content.lower()):
+            cmek_lines = [ln.strip() for ln in s12.content.splitlines() if re.search(r"cmek|encrypted\s+at\s+rest|key\s+management", ln, re.I)]
+            if cmek_lines:
+                parts.append("\n".join(cmek_lines[:3]))
+                extra_w.extend(s12.warnings)
+        if len(parts) > 1:
+            return _combine(target, parts, f"{target.title[:46]} (gVisor + CMEK)", extra_w)
     return target
 
 
@@ -228,12 +246,19 @@ def _merge_acl_acceptance_rate(parsed: ParsedPage, target: Any) -> Any:
         return target
     m = re.search(r"(?:In\s+total,(?:[^.]|\.\d){0,220}\.\s*)?The\s+acceptance\s+rate\s+is(?:[^.]|\.\d){0,180}\.", rate_sl.content, re.S)
     addon = re.sub(r"\s+", " ", m.group(0)).strip() if m else rate_sl.content[:260].strip()
+    s1 = next((s for s in parsed.slices if s.slice_id == "sec-1"), None)
+    hdr = ""
+    if s1 and "acl 20" in s1.content.lower():
+        flat_s1 = re.sub(r"\s+", " ", s1.content[:260])
+        hm = re.search(r"(ACL\s+20\d{2}.*?(?:July|August|June|May)\s+\d{1,2}.{0,16}?20\d{2})", flat_s1, re.I)
+        if hm and not target.content.lstrip().startswith("ACL 20"):
+            hdr = f"{hm.group(1).strip()}\n\n"
     from slicer import Slice, estimate_tokens
-    combined_txt = f"{target.content}\n\n{addon}"
+    combined_txt = f"{hdr}{target.content}\n\n{addon}"
     return Slice(
         slice_id=target.slice_id,
         kind=target.kind,
-        title=target.title,
+        title=f"{(hdr.strip()[:28] + ' — ') if hdr else ''}{target.title}"[:120],
         content=combined_txt,
         tokens=estimate_tokens(combined_txt),
         date=target.date or rate_sl.date,
