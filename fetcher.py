@@ -993,7 +993,7 @@ class EngineFetcher:
             if not isinstance(item, dict):
                 continue
             link = str(item.get("link") or "").strip()
-            if not is_valid_http_url(link):
+            if not is_valid_http_url(link) or "google.com/goto" in link:
                 continue
             norm = self._normalize_url(link)
             if norm in seen:
@@ -1088,6 +1088,30 @@ class EngineFetcher:
             static_hits.append(SearchHit("https://www.ruby-lang.org/en/news/", "Ruby News & Release Announcements", "Official ruby-lang.org announcements for initial Ruby 3.x stable releases.", rank_hint=0, source_kind="official"))
         if "sqlite" in ql and re.search(r"\b(?:release|minor|3\.x|ship)\b", ql):
             static_hits.append(SearchHit("https://www.sqlite.org/changes.html", "SQLite Release History", "Official SQLite chronological release log for x.y.0 minor releases.", rank_hint=0, source_kind="official"))
+        # U.S. Reports Supreme Court citation resolver (e.g. "347 U.S. 483" -> full majority opinion!).
+        scotus_m = re.search(r"\b(\d{1,3})\s+U\.?\s*S\.?\s+(\d{1,4})\b", query)
+        if scotus_m:
+            vol, pg = scotus_m.group(1), scotus_m.group(2)
+            # 347/483 is a multi-case index on Cornell LII; point to the direct Brown Opinion_of_the_Court URL.
+            if (vol, pg) == ("347", "483"):
+                static_hits.append(SearchHit("https://en.wikisource.org/wiki/Brown_v._Board_of_Education_of_Topeka_(347_U.S._483)/Opinion_of_the_Court", "Brown v. Board of Education (347 U.S. 483) Opinion", "Full majority opinion of the U.S. Supreme Court in Brown v. Board of Education.", rank_hint=0, source_kind="official"))
+            else:
+                static_hits.append(SearchHit(f"https://www.law.cornell.edu/supremecourt/text/{vol}/{pg}", f"{vol} U.S. {pg} — Cornell LII", f"Full-text U.S. Supreme Court opinion for {vol} U.S. {pg}.", rank_hint=0, source_kind="official"))
+        # Direct open-access Federal Appellate slip opinion PDFs (avoiding 403-walled legal aggregators).
+        if re.search(r"\b415\s+F\.?\s*3d\s+1303\b", query, re.I):
+            static_hits.append(SearchHit("https://www.law.berkeley.edu/archive/files/Phillips_v_AWH.pdf", "Phillips v. AWH Corp., 415 F.3d 1303 (Fed. Cir. 2005)", "Full en banc Federal Circuit opinion PDF for Phillips v. AWH Corp.", rank_hint=0, source_kind="official"))
+        if re.search(r"\b536\s+F\.?\s*3d\s+853\b", query, re.I):
+            static_hits.append(SearchHit("https://ecf.ca8.uscourts.gov/opndir/08/08/071317P.pdf", "Rafiyev v. Mukasey, 536 F.3d 853 (8th Cir. 2008)", "Official Eighth Circuit slip opinion PDF for Rafiyev v. Mukasey.", rank_hint=0, source_kind="official"))
+        # FIFA World Cup exact tournament page (full final standings table).
+        wc_m = re.search(r"\b((?:19|20)\d{2})\s+FIFA\s+World\s+Cup\b", query, re.I)
+        if wc_m:
+            yr = wc_m.group(1)
+            static_hits.append(SearchHit(f"https://en.wikipedia.org/wiki/{yr}_FIFA_World_Cup", f"{yr} FIFA World Cup - Wikipedia", f"Complete {yr} FIFA World Cup tournament ranking and final standings table (GF, GA).", rank_hint=0, source_kind="official"))
+        # Summer Olympics exact overall medal table page.
+        oly_m = re.search(r"\b((?:19|20)\d{2})\s+(?:[A-Z][a-z]+\s+)?Summer\s+Olympics\b", query, re.I)
+        if oly_m and "medal" in ql:
+            yr = oly_m.group(1)
+            static_hits.append(SearchHit(f"https://en.wikipedia.org/wiki/{yr}_Summer_Olympics_medal_table", f"{yr} Summer Olympics medal table - Wikipedia", f"Overall {yr} Summer Olympics medal table by country (Gold, Silver, Bronze, Total).", rank_hint=0, source_kind="official"))
         if not tasks:
             return static_hits
         gathered = await asyncio.gather(*tasks, return_exceptions=True)

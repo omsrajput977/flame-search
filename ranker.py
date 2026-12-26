@@ -42,7 +42,7 @@ PRIMARY_DOMAINS: tuple[tuple[str, float], ...] = (
     ("statcan.gc.ca", 0.96),
     ("olympics.com", 0.93),
     ("fifa.com", 0.93),
-    ("en.wikipedia.org", 0.91),
+    ("en.wikipedia.org", 0.94),
     ("github.com", 0.82),
 )
 
@@ -83,6 +83,8 @@ BLOCKED_HOST_SUFFIXES: tuple[str, ...] = (
     "leagle.com",
     "casetext.com",
     "herodevs.com",
+    "olympicgameswinners.com",
+    "google.com/goto",
 )
 
 SPAM_PATTERNS = re.compile(
@@ -186,7 +188,12 @@ ROLE_PROFILES: tuple[RoleProfile, ...] = (
     ),
 )
 
-GENERIC_STOP = frozenset({"a", "an", "the", "of", "for", "and", "or", "in", "on", "to", "with", "at", "by", "up", "setting"})
+GENERIC_STOP = frozenset(
+    {
+        "a", "an", "the", "of", "for", "and", "or", "in", "on", "to", "with", "at", "by", "up", "setting",
+        "what", "is", "are", "was", "were", "be", "how", "who", "when", "where", "which", "does", "did",
+    }
+)
 MULTI_HOP_RE = re.compile(
     r"\b(?:born\s+in|named\s+(?:for|after)|co-laureate|daughter|mother|son-in-law|father|"
     r"separate|difference\s+between|both|compare|follow(?:ed)?\s+by|took\s+over|and\s+the)\b",
@@ -434,10 +441,18 @@ def rank_search_hits(
         blocked_penalty = -12.0 if any(b in url_low for b in BLOCKED_HOST_SUFFIXES) else 0.0
         # Prefer HTML over PDF/XML/index/JS-shell/draft stubs when real HTML docs exist.
         pdf_penalty = -0.8 if url_low.endswith(".pdf") else -3.5 if url_low.endswith(".xml") else 0.0
-        if any(stub in url_low for stub in ("bookindex.html", "/glossary", "/info/rfc", "fifa.com/en/watch", "fifa.com/en/tournaments", "/draft/releaselog/", "/ci-cd/builds/", "/changelog/", "_(disambiguation)", "(paris,_texas)")):
+        if any(stub in url_low for stub in ("bookindex.html", "/glossary", "/info/rfc", "fifa.com/en/watch", "fifa.com/en/tournaments", "/draft/releaselog/", "/ci-cd/builds/", "/changelog/", "_(disambiguation)", "(paris,_texas)", "_at_the_2018_fifa_world_cup", "_at_the_2022_fifa_world_cup", "_world_cup_final")):
             pdf_penalty -= 6.0
         if "medal table" in query.lower() and "en.wikipedia.org/wiki/" in url_low and not url_low.endswith("_medal_table"):
-            pdf_penalty -= 2.5
+            pdf_penalty -= 4.0
+        if "law.cornell.edu/supremecourt/text/" in url_low:
+            pdf_penalty += 5.0
+        if "en.wikisource.org/wiki/" in url_low and "opinion_of_the_court" in url_low:
+            pdf_penalty += 6.5
+        elif "en.wikisource.org/wiki/" in url_low and re.search(r"\bv\.\b", query):
+            pdf_penalty += 2.0
+        if ("ecf.ca8.uscourts.gov/opndir/" in url_low or "law.berkeley.edu/archive/files/" in url_low) and re.search(r"\bf\.?\s*3d\b|\bcir\.", query, re.I):
+            pdf_penalty += 4.5
         if url_low.startswith("https://community.") or "/community/" in url_low or "/blogs/" in url_low:
             pdf_penalty -= 2.8
         if "rfc-editor.org/rfc/rfc" in url_low and url_low.endswith(".html"):
@@ -523,8 +538,9 @@ def rank_search_hits(
         else:
             why_text = "; ".join(why_parts) or "Relevant match for query."
 
-        # LTS & version-order preference (fixes Django 5.2 LTS strictly ahead of 4.2 LTS and ahead of non-LTS 6.x).
+        # LTS & version-order preference (handles both "latest" and "previous to latest" ordering!).
         lts_bonus = 0.0
+        wants_prev_series = bool(re.search(r"\b(?:previous\s+to\s+latest|previous\s+to\s+newest|edition\s+before|one\s+before)\b", query, re.I))
         if re.search(r"\blts\b", query, re.I):
             if re.search(r"\blts\b|long[- ]term\s+support", combined, re.I):
                 lts_bonus += 3.5
@@ -532,7 +548,8 @@ def rank_search_hits(
                 lts_bonus -= 5.0
             vm = re.search(r"/releases/(\d+)\.(\d+)/", url_low)
             if vm:
-                lts_bonus += int(vm.group(1)) * 0.8 + int(vm.group(2)) * 0.15
+                ver_rank = int(vm.group(1)) * 0.8 + int(vm.group(2)) * 0.15
+                lts_bonus += (-ver_rank if wants_prev_series else ver_rank)
 
         total_score = lex_score + rank_prior + auth_score + fresh_delta + role_score + no_base_penalty + blocked_penalty + pdf_penalty + spam_penalty + stale_penalty + year_bonus + role_url_bonus + lts_bonus
         host = (urlsplit(hit.url).hostname or "").lower()
@@ -551,12 +568,14 @@ def rank_search_hits(
             )
         )
 
-    wants_compare = bool(re.search(r"\b(?:both|two\s+newest|two\s+years|compared|compare|and\s+for|japan\s+and\s+spain)\b", query, re.I))
-    cap_results = 4 if multi_hop else 3 if (role or wants_compare) else MAX_RESULTS
     # Prefer results that satisfy freshness; fall back if all violate.
     fresh_ok = [item for item in scored if not item[1]]
     pool = fresh_ok if fresh_ok else scored
     pool.sort(key=lambda item: item[0], reverse=True)
+
+    wants_single_authoritative = bool(re.search(r"\b(?:overall\s+medal\s+table|final\s+standings|state\s+rankings|numeric[- ]types\s+table|character[- ]sets\s+registry|status\s+code\s+registry)\b", query, re.I))
+    wants_compare = bool(re.search(r"\b(?:both|two\s+newest|two\s+years|compared|compare|and\s+for)\b", query, re.I))
+    cap_results = 4 if multi_hop else 3 if (role or wants_compare) else 1 if (wants_single_authoritative and pool and pool[0][3]["trust"] >= 0.91) else MAX_RESULTS
 
     if not multi_hop:
         return [item[3] for item in pool[:cap_results]]

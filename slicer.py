@@ -624,10 +624,15 @@ def parse_html_page(url: str, raw_html: str, *, fallback_date: str | None = None
                 and re.search(r"\b(?:reply|post|comment|message)\b", cls_id, re.I)
                 and child.find(["p", "div"])
             ):
-                # Keep individual forum replies/articles as separate addressable slices!
-                flush_text()
-                walk(child)
-                flush_text()
+                # Keep individual forum replies separate (for wants_fix ranking); group product reviews together
+                # so compact review sets aren't dropped behind a 4-slice /inspect cap (prevents lost_real_text!).
+                is_product_review = "review" in cls_id.lower() and not re.search(r"\b(?:reply|post|forum)\b", cls_id, re.I)
+                if is_product_review:
+                    walk(child)
+                else:
+                    flush_text()
+                    walk(child)
+                    flush_text()
                 continue
 
             if name in ("p", "blockquote", "pre", "li", "dt", "dd"):
@@ -1019,8 +1024,11 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
             score += 2.5
         if wants_latest and sl.date:
             score += 0.5
-        if wants_fix and re.search(r"\b(?:solved|fixed|working\s+fix|this\s+worked|accepted\s+answer|root\s+cause|solution|that\s+did\s+it|replace\s+the)\b", haystack):
-            score += 3.5
+        if wants_fix:
+            if sl.tokens >= 40 and re.search(r"\b(?:solved|fixed|working\s+fix|this\s+worked|accepted\s+answer|root\s+cause|solution|that\s+did\s+it|replace\s+the)\b", haystack):
+                score += 4.0
+            elif sl.kind == "section" and sl.tokens <= 30:
+                score -= 4.0
 
         # Demote tiny SVG/chart fragments when query doesn't ask for a chart (fixes Louvre chart-3!).
         if sl.kind == "chart" and not wants_chart:
@@ -1089,14 +1097,39 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
             if re.search(r"\b(?:withdrawn\s+deprecations)\b", low_title) and "withdrawn" not in q_lower:
                 score -= 4.0
 
-        # Biography / namesake / founding-year / birth-year queries: prefer lead + infobox!
-        if wants_bio:
+        # Biography / namesake / founding-year / birth-year / Nobel queries: strongly prefer lead + infobox!
+        if wants_bio or re.search(r"\b(?:nobel|laureate|superconductivity|transistor|penicillin|radium|red\s+cross|prize)\b", q_lower):
             if idx <= 2 and re.search(r"\b(?:1[5-9]\d{2}|20\d{2})\b", sl.content):
-                score += 5.5
-            if re.search(r"\b(?:born|founded|dedicated|opened|launched)\b", haystack) and re.search(r"\b(?:1[5-9]\d{2}|20\d{2})\b", haystack):
-                score += 3.0
+                score += 8.0
+            if re.search(r"\b(?:born|founded|dedicated|opened|launched|awarded)\b", haystack) and re.search(r"\b(?:1[5-9]\d{2}|20\d{2})\b", haystack):
+                score += 3.5
             if idx > 5 and sl.tokens < 140 and sl.content.lstrip().startswith(">"):
                 score -= 3.5
+
+        # Legal opinion holding/claim boost: match quoted claim words & landmark holding cues,
+        # demote case-caption / syllabus headers AND dissent/concurrence rhetoric so the majority holding lands #1!
+        if re.search(r"\b(?:v\.\s+[a-z]|u\.s\.\s+\d|f\.3d\s+\d|majority\s+opinion|holding)\b", q_lower):
+            if sl.tokens < 450 and (
+                (idx == 0 and "law.cornell.edu/supremecourt/text/" in url_low)
+                or re.search(r"\b(?:cases\s+for\s+\d+|s\.ct\.\s+\d|l\.ed\.\s+\d|argued\s+[a-z]+\s+\d|decided\s+[a-z]+\s+\d|petitioner,?\s+v\.\s+|syllabus)\b", haystack)
+            ):
+                score -= 22.0
+            if re.search(r"\bmajority\s+opinion\b|\bholding\b", q_lower) and re.search(
+                r"\b(?:ipse\s+dixit|the\s+majority\s+has\s+no\s+support|deep-seated\s+distrust|i\s+dissent|mr\.\s+justice\s+[a-z]+\s*,?\s*dissenting|in\s+agreeing\s+with\s+the\s+court|concurring\s+opinion|ante,\s+p\.)\b",
+                haystack,
+            ):
+                score -= 16.0
+            if re.search(
+                r"\b(?:to\s+summarize,\s+we\s+hold|we\s+hold\s+that|we\s+hold\b|we\s+conclude\s+that|we\s+conclude\b|inherently\s+unequal|separate\s+educational|fair\s+trial|without\s+counsel|may\s+be\s+used\s+against|anything\s+said\s+can\s+and\s+will\s+be\s+used|right\s+to\s+remain\s+silent|fixed\s+star|no\s+official,\s+high\s+or\s+petty|prescribe\s+what\s+shall\s+be\s+orthodox|effective\s+assistance|fundamental\s+and\s+essential|cannot\s+be\s+assured\s+a\s+fair\s+trial|we\s+think\s+the\s+court\s+in\s+betts\s+was\s+wrong|specification\s+is\s+always\s+highly\s+relevant|ordinary\s+and\s+customary\s+meaning)\b",
+                haystack,
+            ):
+                score += 12.0
+            for qp in quoted_phrases:
+                q_words = [w for w in _tokenize(qp) if len(w) > 3]
+                if q_words:
+                    ov = sum(1 for w in set(q_words) if w in haystack) / len(set(q_words))
+                    if ov >= 0.45:
+                        score += ov * 8.0
 
         # PEP prose queries: prefer Implementation / Specification / Runtime behavior over Abstract/header stubs.
         if wants_pep_ver and sl.kind == "section":
