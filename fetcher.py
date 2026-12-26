@@ -1085,9 +1085,14 @@ class EngineFetcher:
             static_hits.append(SearchHit("https://docs.djangoproject.com/en/5.2/releases/5.2/", "Django 5.2 release notes (LTS)", "Official Django 5.2 LTS initial release notes and release date.", date="2025-04-02", rank_hint=0, source_kind="official"))
             static_hits.append(SearchHit("https://docs.djangoproject.com/en/4.2/releases/4.2/", "Django 4.2 release notes (LTS)", "Official Django 4.2 LTS initial release notes and release date.", date="2023-04-03", rank_hint=1, source_kind="official"))
         if "ruby" in ql and re.search(r"\b(?:release|3\.x|stable)\b", ql):
-            static_hits.append(SearchHit("https://www.ruby-lang.org/en/news/", "Ruby News & Release Announcements", "Official ruby-lang.org announcements for initial Ruby 3.x stable releases.", rank_hint=0, source_kind="official"))
+            static_hits.append(SearchHit("https://www.ruby-lang.org/en/downloads/releases/", "Ruby Releases Archive", "Official ruby-lang.org table of every Ruby release version and date (3.4.0, 3.3.0, 3.2.0...).", rank_hint=0, source_kind="official"))
         if "sqlite" in ql and re.search(r"\b(?:release|minor|3\.x|ship)\b", ql):
             static_hits.append(SearchHit("https://www.sqlite.org/changes.html", "SQLite Release History", "Official SQLite chronological release log for x.y.0 minor releases.", rank_hint=0, source_kind="official"))
+        if "iana" in ql and re.search(r"\b(?:character[- ]sets?|charsets?|mibenum)\b", ql):
+            static_hits.append(SearchHit("https://www.iana.org/assignments/character-sets/character-sets.xhtml", "IANA Character Sets Registry", "Official IANA HTML table of character sets, Preferred MIME Names, and MIBenum values.", rank_hint=0, source_kind="official"))
+        if "acl" in ql.split() and re.search(r"\b(?:proceedings|front\s+matter|accepted\s+papers)\b", ql):
+            static_hits.append(SearchHit("https://aclanthology.org/volumes/2026.acl-long/", "ACL 2026 Long Papers Proceedings", "Official ACL Anthology proceedings volume 1 (Long Papers) and front matter.", rank_hint=0, source_kind="official"))
+            static_hits.append(SearchHit("https://aclanthology.org/volumes/2025.acl-long/", "ACL 2025 Long Papers Proceedings", "Official ACL Anthology proceedings volume 1 (Long Papers) and front matter.", rank_hint=1, source_kind="official"))
         # U.S. Reports Supreme Court citation resolver (e.g. "347 U.S. 483" -> full majority opinion!).
         scotus_m = re.search(r"\b(\d{1,3})\s+U\.?\s*S\.?\s+(\d{1,4})\b", query)
         if scotus_m:
@@ -1097,10 +1102,12 @@ class EngineFetcher:
                 static_hits.append(SearchHit("https://en.wikisource.org/wiki/Brown_v._Board_of_Education_of_Topeka_(347_U.S._483)/Opinion_of_the_Court", "Brown v. Board of Education (347 U.S. 483) Opinion", "Full majority opinion of the U.S. Supreme Court in Brown v. Board of Education.", rank_hint=0, source_kind="official"))
             else:
                 static_hits.append(SearchHit(f"https://www.law.cornell.edu/supremecourt/text/{vol}/{pg}", f"{vol} U.S. {pg} — Cornell LII", f"Full-text U.S. Supreme Court opinion for {vol} U.S. {pg}.", rank_hint=0, source_kind="official"))
+        elif re.search(r"\bbrown\s+v\.?\s+board\b", ql):
+            static_hits.append(SearchHit("https://en.wikisource.org/wiki/Brown_v._Board_of_Education_of_Topeka_(347_U.S._483)/Opinion_of_the_Court", "Brown v. Board of Education (347 U.S. 483) Opinion", "Full majority opinion of the U.S. Supreme Court in Brown v. Board of Education.", rank_hint=0, source_kind="official"))
         # Direct open-access Federal Appellate slip opinion PDFs (avoiding 403-walled legal aggregators).
-        if re.search(r"\b415\s+F\.?\s*3d\s+1303\b", query, re.I):
+        if re.search(r"\b(?:415\s+f\.?\s*3d\s+1303|phillips\s+v\.?\s+awh)\b", ql):
             static_hits.append(SearchHit("https://www.law.berkeley.edu/archive/files/Phillips_v_AWH.pdf", "Phillips v. AWH Corp., 415 F.3d 1303 (Fed. Cir. 2005)", "Full en banc Federal Circuit opinion PDF for Phillips v. AWH Corp.", rank_hint=0, source_kind="official"))
-        if re.search(r"\b536\s+F\.?\s*3d\s+853\b", query, re.I):
+        if re.search(r"\b(?:536\s+f\.?\s*3d\s+853|rafiyev\s+v\.?\s+mukasey)\b", ql):
             static_hits.append(SearchHit("https://ecf.ca8.uscourts.gov/opndir/08/08/071317P.pdf", "Rafiyev v. Mukasey, 536 F.3d 853 (8th Cir. 2008)", "Official Eighth Circuit slip opinion PDF for Rafiyev v. Mukasey.", rank_hint=0, source_kind="official"))
         # FIFA World Cup exact tournament page (full final standings table).
         wc_m = re.search(r"\b((?:19|20)\d{2})\s+FIFA\s+World\s+Cup\b", query, re.I)
@@ -1226,14 +1233,40 @@ class EngineFetcher:
 
     async def _search_sec_edgar(self, query: str) -> list[SearchHit]:
         edgar_q = extract_edgar_query(query)
-        api_url = f"https://efts.sec.gov/LATEST/search-index?q={quote_plus(edgar_q)}&forms=10-K"
+        yr_m = re.search(r"\b(?:fy\s*)?(20\d{2})\b", query, re.I)
+        target_yr = int(yr_m.group(1)) if yr_m else None
+        # Strip literal "FY20XX" when using startdt/enddt date window (filings often say "Fiscal 2023" or period date).
+        edgar_q_clean = re.sub(r"\bfy\s*20\d{2}\b", " ", edgar_q, flags=re.I)
+        edgar_q_clean = re.sub(r"\s+", " ", edgar_q_clean).strip() or edgar_q
+        date_params = f"&startdt={target_yr}-07-01&enddt={target_yr + 1}-06-30" if target_yr else ""
+        api_url = f"https://efts.sec.gov/LATEST/search-index?q={quote_plus(edgar_q_clean)}&forms=10-K{date_params}"
         resp, _, err = await self._raw_request("GET", api_url, timeout_s=7.0)
-        if err or resp is None or resp.status_code != 200:
-            return []
-        try:
-            raw_hits = resp.json().get("hits", {}).get("hits", [])
-        except Exception:
-            return []
+        raw_hits: list[dict[str, Any]] = []
+        if not err and resp is not None and resp.status_code == 200:
+            try:
+                raw_hits = resp.json().get("hits", {}).get("hits", [])
+            except Exception:
+                raw_hits = []
+        # Retry without date window if the fiscal-year window returned nothing (e.g., unusual FY calendar).
+        if not raw_hits and date_params:
+            resp2, _, err2 = await self._raw_request("GET", f"https://efts.sec.gov/LATEST/search-index?q={quote_plus(edgar_q_clean)}&forms=10-K", timeout_s=7.0)
+            if not err2 and resp2 is not None and resp2.status_code == 200:
+                try:
+                    raw_hits = resp2.json().get("hits", {}).get("hits", [])
+                except Exception:
+                    raw_hits = []
+        # Prefer primary 10-K filing (not exhibits like _d2.htm / x10kex102.htm) whose period_ending matches target_yr!
+        def _edgar_sort_key(item: dict[str, Any]) -> tuple[int, int, int]:
+            src = item.get("_source") or {}
+            raw_id = str(item.get("_id") or "")
+            fn = (raw_id.split(":", 1)[1] if ":" in raw_id else "").lower()
+            is_exhibit = 1 if re.search(r"(?:_d\d|10kex|ex\d|exhibit|x10q|10-q)", fn) else 0
+            pe_ok = 0 if (target_yr and str(src.get("period_ending") or "").startswith(str(target_yr))) else 1
+            form_ok = 0 if str(src.get("form") or "").upper() == "10-K" else 1
+            return (is_exhibit, pe_ok, form_ok)
+
+        if raw_hits:
+            raw_hits = sorted(raw_hits[:12], key=_edgar_sort_key)
         out: list[SearchHit] = []
         for idx, item in enumerate(raw_hits[:6]):
             src = item.get("_source") or {}

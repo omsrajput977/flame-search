@@ -48,3 +48,4 @@ bash run-benchmark.sh
 | v8 | 19 / 55 | 715 | Top-2 `/find` & top-4 `/inspect` (`429 B` avg), 9/9 role URL routing, new passes `A1-18`/`21`/`23`/`24` |
 | v9 | 20 / 55 | 738 | URL-topic boosts, `"as of"` cutoff, disambig/chart demotion (**9/15** on B1, **100% PEPs & RFCs**) |
 | v10 | 24 / 55 | 848 | Legal opinion resolvers + dissent filter, Django LTS ordering, grouped reviews, bio/Nobel lead boosts (**+4**: `A2-15`, `A5-09`, `A7-13`, `H-MH-08`, `H-MH-09`) |
+| v11 | 21 / 55 | 760 | Fixed EDGAR `period_ending`/exhibit sort, Ruby archive, SQLite date-first, IANA XHTML, holding boost (**6/9 B2**: `A2-13`/`14`/`15`, **6/8 B7**: `A7-08`/`16`; `cap_results=1` regressed `A1-19..23`/`A7-13` to ~80t) |

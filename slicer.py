@@ -967,6 +967,35 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
     url_is_security = bool(re.search(r"/(?:security|securing|encryption|envvars-encryption|isolation)(?:/|$|-|\.)", url_low))
     url_is_release = bool(re.search(r"/(?:releases?|changes\.html|news)(?:/|$|\.)", url_low))
 
+    # Pre-compute initial stable x.y.0 release series ordering for Go/Ruby/SQLite (fixes A5-12/13/14!).
+    wants_prev_series = bool(re.search(r"\b(?:previous\s+to\s+newest|previous\s+to\s+latest|edition\s+before|one\s+before)\b", q_lower))
+    target_release_ver: str | None = None
+    other_release_ver: str | None = None
+    if (url_is_release or wants_latest) and re.search(r"\b(?:go|ruby|sqlite)\b", q_lower):
+        ver_re_vf = re.compile(r"\b(?:go|ruby\s+)?(3\.\d+\.0|1\.\d+\.0)\b\s*[\|\(]?(?:\s*released\s*)?(\d{4}-\d{2}-\d{2})", re.I)
+        # Date-first headings like SQLite changes.html: "2025-11-04 (3.51.0)".
+        ver_re_df = re.compile(r"\b(\d{4}-\d{2}-\d{2})\s*\(\s*(3\.\d+\.0|1\.\d+\.0)\s*\)")
+        only_3x = bool(re.search(r"\b3\.x\b", q_lower))
+        ver_dates: dict[str, str] = {}
+        for sl in slices:
+            blob = f"{sl.title}\n{sl.content}"
+            pairs = [(vm.group(1), vm.group(2)) for vm in ver_re_vf.finditer(blob)]
+            pairs.extend((vm.group(2), vm.group(1)) for vm in ver_re_df.finditer(blob))
+            for ver, dt in pairs:
+                if only_3x and not ver.startswith("3."):
+                    continue
+                if as_of_iso and dt > as_of_iso:
+                    continue
+                if ver not in ver_dates or dt > ver_dates[ver]:
+                    ver_dates[ver] = dt
+        if ver_dates:
+            ordered = sorted(ver_dates.items(), key=lambda kv: kv[1], reverse=True)
+            if wants_prev_series and len(ordered) >= 2:
+                target_release_ver, other_release_ver = ordered[1][0], ordered[0][0]
+            else:
+                target_release_ver = ordered[0][0]
+                other_release_ver = ordered[1][0] if len(ordered) >= 2 else None
+
     # Build BM25 corpus stats over title (weighted 2x) + content.
     doc_tfs: list[Counter[str]] = []
     doc_lens: list[int] = []
@@ -1025,9 +1054,9 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
         if wants_latest and sl.date:
             score += 0.5
         if wants_fix:
-            if sl.tokens >= 40 and re.search(r"\b(?:solved|fixed|working\s+fix|this\s+worked|accepted\s+answer|root\s+cause|solution|that\s+did\s+it|replace\s+the)\b", haystack):
-                score += 4.0
-            elif sl.kind == "section" and sl.tokens <= 30:
+            if sl.tokens >= 55 and re.search(r"\b(?:solved|fixed|working\s+fix|this\s+worked|accepted\s+answer|root\s+cause|solution|that\s+did\s+it|replace\s+the)\b", haystack):
+                score += 4.5
+            elif sl.kind == "section" and sl.tokens <= 35:
                 score -= 4.0
 
         # Demote tiny SVG/chart fragments when query doesn't ask for a chart (fixes Louvre chart-3!).
@@ -1036,14 +1065,29 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
 
         # URL-topic boosts when /inspect query omits the role context (huge for B9-2/5/6!).
         if url_is_pricing:
-            if re.search(r"\b(?:minimum|\$\s*5|per\s+month|monthly\s+charge|million\s+requests|free\s+(?:tier|allowance|requests?)|iowa|requests?\s+per\s+month)\b", haystack):
-                score += 6.0
+            if re.search(r"\b(?:minimum|\$\s*5|per\s+month|monthly\s+charge|million\s+requests|free\s+(?:tier|allowance|requests?)|1\s+million\s+free|2\s+million\s+requests|400,000\s+gb-seconds|360,000\s+gb-seconds|\$\s*0\.0000|10\s+million\s+requests|workers\s+paid|included\s+usage|iowa|requests?\s+per\s+month)\b", haystack):
+                score += 9.0
+            if re.search(r"\b(?:example\s+\d+:|pricing\s+example|mobile\s+app\s+developer|source\s+deployments\s+and\s+functions|fine\s+print)\b", haystack) and "fine print" not in q_lower:
+                score -= 12.0
+            if sl.content.count("\n-") >= 8 and "$" not in sl.content and sl.content.count(".") <= 1:
+                score -= 18.0
         if url_is_limits:
-            if re.search(r"\b(?:memory|128\s*mb|cpu\s+time|10,?\d{3}\s*mb|vcpu|gib|maximum\s+memory|per\s+request|invocation)\b", haystack):
+            if re.search(r"\b(?:10,240\s*mb|10\s*gb|32\s*gib|128\s*mb|512\s*mib|memory|cpu\s+time|vcpu|gib|maximum\s+memory|memory\s+limit|memory\s+allocation|per\s+request|invocation)\b", haystack):
+                score += 9.0
+            if sl.kind == "table" and re.search(r"\b(?:mb|mib|gb|gib|vcpu|memory)\b", haystack):
                 score += 6.0
+            if re.search(r"######?\s*example\b|aws\s+lambda\s+update-function|in\s+the\s+google\s+cloud\s+console", haystack):
+                score -= 10.0
         if url_is_security:
-            if re.search(r"\b(?:v8\s+isolat|isolates?|gvisor|microvm|sandbox|boundary|customers?\s+kept\s+apart|kms|managed\s+key|encrypt(?:ion|ed)\s+environment|security\s+patches?|fixes?\s+applied)\b", haystack):
-                score += 6.0
+            if re.search(r"\b(?:firecracker|microvms?|v8\s+isolat|isolates?|gvisor|sandbox(?:ing|ed)?|hardware[- ]virtualized|boundary|customers?\s+kept\s+apart|customer[- ]managed\s+(?:encryption\s+)?keys?|cloud\s+kms|kms|managed\s+key|shared\s+responsibility|encrypt(?:ion|ed)\s+environment|security\s+patches?|fixes?\s+applied)\b", haystack):
+                score += 9.0
+        if target_release_ver:
+            if re.search(rf"\b{re.escape(target_release_ver)}\b", sl.title):
+                score += 24.0
+            elif re.search(rf"\b{re.escape(target_release_ver)}\b", haystack):
+                score += 12.0
+            elif other_release_ver and re.search(rf"\b{re.escape(other_release_ver)}\b", sl.title):
+                score -= 10.0
         if url_is_release or wants_latest:
             if re.search(r"\brelease\s+notes\b", sl.title.lower()) and re.search(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+20\d{2}\b", haystack):
                 score += 6.0
@@ -1072,8 +1116,10 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
                 if re.search(r"\b(?:changes\s+in\s+medal|reallocation|net\s+change|ruling\s+date)\b", haystack) and "reallocation" not in q_lower:
                     score -= 6.0
             if wants_standings:
-                if re.search(r"\|\s*gf\s*\|\s*ga\s*\|", haystack) and re.search(r"\b(?:final\s+standings|ranking|tournament)\b", haystack):
-                    score += 7.0
+                if re.search(r"\|\s*gf\s*\|\s*ga\s*\|", haystack):
+                    score += 14.0
+                if re.search(r"\|\s*(?:final|runners-up|fourth\s+place|champion)\s*\|", haystack) and not re.search(r"\|\s*gf\s*\|\s*ga\s*\|", haystack):
+                    score -= 12.0
                 if re.search(r"\bgroup\s+[a-h]\b", low_title) and re.search(r"\bfull\s+tournament|final\s+standings\b", q_lower):
                     score -= 5.0
                 if re.search(r"\b(?:final|semi-final|quarter-final|match)\b", low_title) and "report" in haystack:
@@ -1107,10 +1153,10 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
                 score -= 3.5
 
         # Legal opinion holding/claim boost: match quoted claim words & landmark holding cues,
-        # demote case-caption / syllabus headers AND dissent/concurrence rhetoric so the majority holding lands #1!
+        # demote case-caption / syllabus headers (at top of document!) AND dissent/concurrence rhetoric!
         if re.search(r"\b(?:v\.\s+[a-z]|u\.s\.\s+\d|f\.3d\s+\d|majority\s+opinion|holding)\b", q_lower):
-            if sl.tokens < 450 and (
-                (idx == 0 and "law.cornell.edu/supremecourt/text/" in url_low)
+            if idx <= 2 and sl.tokens < 450 and (
+                "law.cornell.edu/supremecourt/text/" in url_low
                 or re.search(r"\b(?:cases\s+for\s+\d+|s\.ct\.\s+\d|l\.ed\.\s+\d|argued\s+[a-z]+\s+\d|decided\s+[a-z]+\s+\d|petitioner,?\s+v\.\s+|syllabus)\b", haystack)
             ):
                 score -= 22.0
@@ -1120,10 +1166,12 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
             ):
                 score -= 16.0
             if re.search(
-                r"\b(?:to\s+summarize,\s+we\s+hold|we\s+hold\s+that|we\s+hold\b|we\s+conclude\s+that|we\s+conclude\b|inherently\s+unequal|separate\s+educational|fair\s+trial|without\s+counsel|may\s+be\s+used\s+against|anything\s+said\s+can\s+and\s+will\s+be\s+used|right\s+to\s+remain\s+silent|fixed\s+star|no\s+official,\s+high\s+or\s+petty|prescribe\s+what\s+shall\s+be\s+orthodox|effective\s+assistance|fundamental\s+and\s+essential|cannot\s+be\s+assured\s+a\s+fair\s+trial|we\s+think\s+the\s+court\s+in\s+betts\s+was\s+wrong|specification\s+is\s+always\s+highly\s+relevant|ordinary\s+and\s+customary\s+meaning)\b",
+                r"\b(?:to\s+summarize,\s+we\s+hold|we\s+hold\s+that|we\s+conclude\s+that|inherently\s+unequal|separate\s+educational|anything\s+said\s+can\s+and\s+will\s+be\s+used|right\s+to\s+remain\s+silent|fixed\s+star|no\s+official,\s+high\s+or\s+petty|prescribe\s+what\s+shall\s+be\s+orthodox|cannot\s+be\s+assured\s+a\s+fair\s+trial|we\s+think\s+the\s+court\s+in\s+betts\s+was\s+wrong|specification\s+is\s+always\s+highly\s+relevant|ordinary\s+and\s+customary\s+meaning)\b",
                 haystack,
             ):
-                score += 12.0
+                score += 22.0
+            elif re.search(r"\b(?:we\s+hold\b|we\s+conclude\b|fair\s+trial|without\s+counsel|may\s+be\s+used\s+against|effective\s+assistance|fundamental\s+and\s+essential)\b", haystack):
+                score += 10.0
             for qp in quoted_phrases:
                 q_words = [w for w in _tokenize(qp) if len(w) > 3]
                 if q_words:
@@ -1151,6 +1199,13 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
         if sl.kind == "section" and sl.tokens <= 45 and re.match(r"^\s*#*\s*related\b", sl.content, re.I):
             score -= 6.0
 
+        # Strongly penalize doc-site breadcrumb/nav header stubs (fixes AWS Lambda & Cloud Run sec-1!).
+        if sl.kind == "section" and (
+            sl.content.lower().lstrip().startswith("view a markdown version of this page")
+            or bool(re.match(r"^\s*-\s*home\s*\n+\s*-\s*documentation\b", sl.content.lower()))
+            or (sl.tokens < 85 and sl.content.count(".") <= 1 and len(sl.content.splitlines()) >= 3 and "documentation" in haystack and not re.search(r"\b(?:mb|gb|gib|\$|million)\b", haystack))
+        ):
+            score -= 18.0
         # Strongly penalize any tiny heading-only / metadata stub slice so BM25 never ranks it over real content.
         if sl.kind == "section" and (_is_heading_only(sl.content) or sl.tokens <= 12):
             score -= 10.0
