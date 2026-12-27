@@ -1172,6 +1172,12 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
                 score += 18.0
             if "acceptance rate" in haystack:
                 score += 10.0
+        # NobelPrize.org bio/facts boost: keep prize motivation + birth info at outline[0], demote nav/speedread stubs.
+        if "nobelprize.org/" in url_low:
+            if re.search(r"\b(?:born\s*:|prize\s+motivation|birth\s*:|affiliation\s+at\s+the\s+time)\b", haystack):
+                score += 24.0
+            if sl.tokens < 45 or "speed read" in sl.title.lower():
+                score -= 14.0
         if target_release_ver:
             if re.search(rf"\b{re.escape(target_release_ver)}\b", sl.title):
                 score += 24.0

@@ -140,7 +140,7 @@ def _merge_wiki_lead_and_infobox(parsed: ParsedPage, url: str, target: Any, quer
                 lead = cand
                 break
         if lead is not None:
-            lead_limit = 960
+            lead_limit = 560
             extra = _trim_at_sentence(lead.content, lead_limit)
             s3 = by_id.get("sec-3")
             if s3 and re.search(r"\b(?:lochfield|darvel|ayrshire)\b", s3.content, re.I) and "lochfield" not in (target.content + extra).lower():
