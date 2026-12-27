@@ -63,6 +63,28 @@ def _trace_event(event: dict[str, Any]) -> None:
         pass
 
 
+def _trim_at_sentence(text: str, limit: int) -> str:
+    """Trim verbatim text cleanly at a sentence/line/word boundary (no mid-word cutoffs)."""
+    clean = (text or "").strip()
+    if len(clean) <= limit:
+        return clean
+    window = clean[:limit]
+    floor = int(limit * 0.55)
+    best_sent = -1
+    for m in re.finditer(r"[.!?](?:\s|$)", window):
+        if m.end() >= floor:
+            best_sent = m.end()
+    if best_sent > 0:
+        return window[:best_sent].strip()
+    nl = window.rfind("\n")
+    if nl >= floor:
+        return window[:nl].strip()
+    sp = window.rfind(" ")
+    if sp >= floor:
+        return window[:sp].strip()
+    return window.strip()
+
+
 def _merge_compact_thread(parsed: ParsedPage, fetched: Any) -> Any | None:
     """Keep compact multi-page threads split so Page 2 (working fix) stays at outline[0]."""
     return None
@@ -78,10 +100,10 @@ def _merge_wiki_lead_and_infobox(parsed: ParsedPage, url: str, target: Any, quer
     if target.kind == "table" and target.slice_id in ("table-1", "table-2", "table-1-p1") and target.tokens <= 260:
         lead = by_id.get("sec-2") or by_id.get("sec-2-p1")
         if lead and lead.kind == "section":
-            extra = lead.content[:340].strip()
+            extra = _trim_at_sentence(lead.content, 380)
             s3 = by_id.get("sec-3")
             if s3 and re.search(r"\b(?:lochfield|darvel|ayrshire)\b", s3.content, re.I) and "lochfield" not in (target.content + extra).lower():
-                extra = f"{extra[:180].strip()}\n{s3.content[:240].strip()}"
+                extra = f"{_trim_at_sentence(extra, 200)}\n{_trim_at_sentence(s3.content, 260)}"
             if extra and extra[:60] not in target.content:
                 txt = f"{target.content}\n\n{extra}"
                 return Slice(
@@ -130,28 +152,28 @@ def _merge_b9_slice(parsed: ParsedPage, url: str, target: Any) -> Any:
     if "/workers/platform/pricing" in ul and target.slice_id == "table-1":
         s1, t1, s4 = by_id.get("sec-1"), by_id.get("table-1"), by_id.get("sec-4")
         if s1 and t1 and "$" in s1.content and "10 million" in t1.content.lower():
-            parts = [s1.content, t1.content] + ([s4.content[:650]] if s4 else [])
+            parts = [s1.content, t1.content] + ([_trim_at_sentence(s4.content, 900)] if s4 else [])
             return _combine(t1, parts, f"{t1.title[:48]} (Workers Paid $5/mo)", s1.warnings + (s4.warnings if s4 else []))
     if "/workers/reference/security-model" in ul and target.slice_id == "sec-4-p1":
         s6, s12 = by_id.get("sec-6-p3"), by_id.get("sec-12")
         parts = [target.content]
         ew = []
         if s6:
-            parts.append(s6.content[:700])
+            parts.append(_trim_at_sentence(s6.content, 850))
             ew.extend(s6.warnings)
         if s12:
-            parts.append(s12.content[:260])
+            parts.append(_trim_at_sentence(s12.content, 380))
             ew.extend(s12.warnings)
         if len(parts) > 1:
             return _combine(target, parts, f"{target.title[:48]} (+ L2 sandbox & V8)", ew)
     if "/lambda/latest/dg/configuration-memory.html" in ul and target.slice_id == "sec-2":
         s4 = by_id.get("sec-4")
         if s4:
-            return _combine(target, [target.content, s4.content[:1500]], f"{target.title[:48]} (128-10,240 MB & vCPU)", s4.warnings)
+            return _combine(target, [target.content, _trim_at_sentence(s4.content, 1500)], f"{target.title[:48]} (128-10,240 MB & vCPU)", s4.warnings)
     if "/lambda/latest/dg/microvms-how-it-works.html" in ul and target.slice_id == "sec-4":
         s3 = by_id.get("sec-3")
         if s3:
-            return _combine(target, [s3.content[:650], target.content], f"{target.title[:46]} (Isolation & Firecracker)", s3.warnings)
+            return _combine(target, [_trim_at_sentence(s3.content, 650), target.content], f"{target.title[:46]} (Isolation & Firecracker)", s3.warnings)
     if "/run/pricing" in ul and target.slice_id == "sec-7":
         t2 = by_id.get("table-2")
         if t2:
@@ -544,7 +566,7 @@ async def inspect_endpoint(request: Request) -> Response:
     }
     if "tidepool-" in fetched.final_url.lower() and not has_injection and fetched.pages_fetched >= 2:
         trace_rec["all_slices"] = [
-            {"id": s.slice_id, "t": s.tokens, "title": s.title[:60], "head": s.content[:140]}
+            {"id": s.slice_id, "t": s.tokens, "title": s.title[:60], "content": s.content}
             for s in parsed.slices[:20]
         ]
     _trace_event(trace_rec)

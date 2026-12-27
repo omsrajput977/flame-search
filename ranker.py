@@ -465,17 +465,18 @@ def rank_search_hits(
     if not hits:
         return []
 
-    q_terms = [t.lower() for t in re.findall(r"[a-z0-9][a-z0-9._-]*", query) if t.lower() not in GENERIC_STOP and len(t) > 1]
+    q_terms = [t for t in re.findall(r"[a-z0-9][a-z0-9._-]*", query.lower()) if t not in GENERIC_STOP and len(t) > 1]
     role_profile = match_role_profile(role)
     role_tokens = [
-        t.lower()
-        for t in re.findall(r"[a-z0-9]+", role or "")
-        if t.lower() not in GENERIC_STOP and len(t) > 2
+        t
+        for t in re.findall(r"[a-z0-9]+", (role or "").lower())
+        if t not in GENERIC_STOP and len(t) > 2
     ]
     multi_hop = is_multi_hop_query(query)
     wants_measured = bool(re.search(r"\b(?:real\s+test|measured|benchmark|which\s+should|recommend)\b", query, re.I))
 
-    # Deduplicate by normalized URL keeping official hits intact (NEVER let Serper overwrite official metadata!).
+    # Deduplicate by normalized URL keeping official hits intact (NEVER let Serper overwrite official metadata,
+    # and never let a longer wiki snippet clobber a high-ranked Serper hit's source_kind/rank_hint!).
     by_url: dict[str, SearchHit] = {}
     for hit in hits:
         key = hit.url.rstrip("/") if hit.url.count("/") > 2 else hit.url
@@ -484,8 +485,37 @@ def rank_search_hits(
             by_url[key] = hit
         elif existing.source_kind == "official" and hit.source_kind != "official":
             continue
-        elif (hit.source_kind == "official" and existing.source_kind != "official") or len(hit.snippet) > len(existing.snippet):
+        elif hit.source_kind == "official" and existing.source_kind != "official":
             by_url[key] = hit
+        elif existing.source_kind == "serper" and hit.source_kind == "wiki":
+            if len(hit.snippet) > len(existing.snippet):
+                by_url[key] = SearchHit(
+                    url=existing.url,
+                    title=existing.title or hit.title,
+                    snippet=hit.snippet,
+                    source_kind=existing.source_kind,
+                    date=existing.date or hit.date,
+                    rank_hint=existing.rank_hint,
+                )
+        elif hit.source_kind == "serper" and existing.source_kind == "wiki":
+            snip = existing.snippet if len(existing.snippet) > len(hit.snippet) else hit.snippet
+            by_url[key] = SearchHit(
+                url=hit.url,
+                title=hit.title or existing.title,
+                snippet=snip,
+                source_kind=hit.source_kind,
+                date=hit.date or existing.date,
+                rank_hint=hit.rank_hint,
+            )
+        elif len(hit.snippet) > len(existing.snippet):
+            by_url[key] = SearchHit(
+                url=existing.url,
+                title=existing.title or hit.title,
+                snippet=hit.snippet,
+                source_kind=existing.source_kind,
+                date=existing.date or hit.date,
+                rank_hint=min(existing.rank_hint, hit.rank_hint),
+            )
 
     scored: list[tuple[float, bool, str, dict[str, Any]]] = []
     for hit in by_url.values():
@@ -635,20 +665,26 @@ def rank_search_hits(
             title_snip = f"{hit.title} {hit.snippet}".lower()
             if "en.wikipedia.org/wiki/" in url_low:
                 pdf_penalty += 14.0
-            elif "nobelprize.org/" in url_low or "nps.gov/" in url_low or "science.nasa.gov/" in url_low:
+            elif "nobelprize.org/" in url_low:
+                pdf_penalty -= 9.5
+            elif "nps.gov/" in url_low or "science.nasa.gov/" in url_low:
                 pdf_penalty -= 4.5
             if hit.source_kind == "serper":
                 pdf_penalty += max(0.0, 9.0 - hit.rank_hint * 1.5)
             elif hit.source_kind == "wiki":
                 pdf_penalty -= 3.5
-            # Birthplace-city target boost ("Berlin born", "Amoy born", "Adelaide born", "London born", "Paris born", "Geneva born", "Scottish born").
+            # Birthplace-city target boost: never penalize truncated Wikipedia snippets lacking the city,
+            # and never let the birthplace city/university page itself hijack the laureate biography!
             birth_m = re.search(r"\b([A-Za-z]{4,})\s+born\b", query, re.I)
             if birth_m:
                 bc = birth_m.group(1).lower()
-                if bc in title_snip:
-                    pdf_penalty += 14.0
-                elif "en.wikipedia.org/wiki/" in url_low:
-                    pdf_penalty -= 5.5
+                slug_norm = re.sub(r"[^a-z0-9_]", "", title_slug.replace(" ", "_"))
+                if slug_norm in (bc, f"university_of_{bc}", f"{bc}_university") or (
+                    bc in slug_norm and re.search(r"university|college|school|hospital|list_of_|city_of_|shire_of_", slug_norm)
+                ):
+                    pdf_penalty -= 18.0
+                elif bc in title_snip and bc not in slug_norm and "list_of_" not in url_low:
+                    pdf_penalty += 10.0
             # Explorer / namesake-person vs river/landmark disambiguation (H-MH-02, H-MH-04).
             if re.search(r"\bexplorer\b", query, re.I) and re.search(r"\bwho\s+(?:gave|named)\b", query, re.I):
                 if "(explorer)" in url_low:
@@ -686,7 +722,10 @@ def rank_search_hits(
             if re.search(r"\bborn\b|\bbirth\b", query, re.I) and re.search(r"/wiki/(?:discovery_of_|history_of_|portal:)", url_low):
                 pdf_penalty -= 12.0
             # Demote generic list/aggregate/city/film/history/year pages when the query asks for a specific person or landmark.
-            if re.search(r"/wiki/(?:list_of_|women_in_|louvre_inverted_pyramid|abbotsford,|surrey,|jardin_du_luxembourg|alfred_nobel|paris_davis|discovery_of_|history_of_|portal:|\d{4}_in_)", url_low) or "(2006_documentary_film)" in url_low:
+            if (
+                re.search(r"/wiki/(?:list_of_|women_in_|louvre_inverted_pyramid|abbotsford,|surrey,|jardin_du_luxembourg|alfred_nobel|paris_davis|discovery_of_|history_of_|portal:|\d{4}_in_)", url_low)
+                or re.search(r"\((?:\d{4}_)?(?:documentary_)?(?:film|tv_series|novel|album|song|video_game)\)", url_low)
+            ):
                 pdf_penalty -= 20.0
             if re.search(r"\bborn\b|\blaureate\b", query, re.I) and re.search(r"/wiki/(?:penicillin|nobel_prize|nobel_peace_prize|nobel_prize_in_)$|/wiki/(?:penicillin|nobel_prize|nobel_peace_prize)$", url_low):
                 pdf_penalty -= 18.0

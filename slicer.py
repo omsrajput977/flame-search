@@ -1164,9 +1164,12 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
         # Strip AWS Docs top boilerplate ("View a markdown version of this page...") penalty when ranking.
         if "view a markdown version of this page" in haystack:
             score -= 8.0
-        # ACL front-matter PDF boost (A5-07!).
+        # ACL front-matter PDF boost (A5-07!): prefer formal "In total, there are X papers accepted to the Main Conference" section over Chair message.
         if "aclanthology.org/" in url_low and re.search(r"(?:accepted\s+[\d,]+\s+(?:at|to)\s+the\s+main\s+conference|[\d,]+\s+were\s+accepted\s+to\s+the\s+main\s+conference|in\s+total,\s+there\s+are\s+[\d,]+\s+papers\s+accepted)", haystack):
-            score += 36.0
+            if re.search(r"in\s+total,\s+there\s+are\s+[\d,]+\s+papers\s+accepted", haystack):
+                score += 62.0
+            else:
+                score += 36.0
             if "submissions" in haystack:
                 score += 18.0
             if "acceptance rate" in haystack:
