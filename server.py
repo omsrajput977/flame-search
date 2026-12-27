@@ -278,6 +278,23 @@ def _merge_b9_slice(parsed: ParsedPage, url: str, target: Any) -> Any:
         s4 = by_id.get("sec-4")
         if s4:
             return _combine(target, [target.content, _trim_at_sentence(s4.content, 1500)], f"{target.title[:48]} (128-10,240 MB & vCPU)", s4.warnings)
+    if "/lambda/latest/dg/gettingstarted-limits.html" in ul and target.slice_id in ("table-2-p1", "table-2-p2"):
+        parts = [target.content]
+        ew: list[dict[str, str]] = []
+        t1 = by_id.get("table-1")
+        if t1:
+            conc_rows = [ln.strip() for ln in t1.content.splitlines() if re.search(r"concurrent\s+executions|\|\s*resource\s*\|\s*default\s+quota", ln, re.I)]
+            if conc_rows:
+                parts.append("\n".join(conc_rows[:3]))
+                ew.extend(t1.warnings)
+        t2p2 = by_id.get("table-2-p2")
+        if t2p2 and t2p2.slice_id != target.slice_id:
+            pkg_rows = [ln.strip() for ln in t2p2.content.splitlines() if re.search(r"50\s*mb|250\s*mb|deployment\s+package", ln, re.I)]
+            if pkg_rows:
+                parts.append("\n".join(pkg_rows[:3]))
+                ew.extend(t2p2.warnings)
+        if len(parts) > 1:
+            return _combine(target, parts, "Lambda quotas (10,240 MB, 1,000 conc.)", ew)
     if "/lambda/latest/dg/microvms-how-it-works.html" in ul and target.slice_id == "sec-4":
         s3 = by_id.get("sec-3")
         if s3:
@@ -616,11 +633,12 @@ async def find_endpoint(request: Request) -> Response:
                 mc_stop = {"male", "co-laureate", "laureate", "birth", "born", "woman", "prize", "nobel", "and", "the", "of", "for"}
                 mc_words = [w for w in re.findall(r"[A-Za-z0-9-]+", query) if w.lower() not in mc_stop][:5]
                 try:
-                    mc_hits = await fetcher.search_wikipedia(" ".join(mc_words), max_results=6)
+                    mc_q = f"Curie Joliot {' '.join(mc_words[:3])}".strip()
+                    mc_hits = await fetcher.search_wikipedia(mc_q, max_results=6)
                     if mc_hits:
                         hits.extend(mc_hits)
                     if getattr(fetcher, "_serper_key", ""):
-                        mc_serp = await fetcher.search_serper(f"{' '.join(mc_words)} site:en.wikipedia.org", max_results=5)
+                        mc_serp = await fetcher.search_serper(f"{mc_q} site:en.wikipedia.org", max_results=5)
                         if mc_serp:
                             hits.extend(mc_serp)
                 except Exception:

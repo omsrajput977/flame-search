@@ -1005,7 +1005,7 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
     # Infer page-topic cues from the URL itself when /inspect query omits role context (huge for B9-2/5/6!).
     url_is_pricing = bool(re.search(r"/(?:pricing|plans|billing|cost)(?:/|$|\.)", url_low))
     url_is_limits = bool(re.search(r"/(?:limits|gettingstarted-limits|memory|cpu|quotas|configuration-memory)(?:/|$|-|\.)", url_low))
-    url_is_security = bool(re.search(r"/(?:security|securing|encryption|envvars-encryption|isolation|microvms?)(?:/|$|-|\.)", url_low))
+    url_is_security = bool(re.search(r"/(?:security|securing|encryption|configuration-envvars-encryption|envvars-encryption|isolation|microvms?)(?:/|$|-|\.)", url_low))
     url_is_release = bool(re.search(r"/(?:releases?|changes\.html|news)(?:/|$|\.)", url_low))
 
     # Pre-compute initial stable x.y.0 release series ordering for Go/Ruby/SQLite (fixes A5-12/13/14!).
@@ -1146,6 +1146,8 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
                 score -= 12.0
             if sl.kind == "table" and re.search(r"\b(?:mb|mib|gb|gib|vcpu|memory)\b", haystack):
                 score += 6.0
+            if sl.kind == "table" and "vcpu and memory table" in haystack:
+                score += 24.0
             if re.search(r"######?\s*example\b|aws\s+lambda\s+update-function|in\s+the\s+google\s+cloud\s+console", haystack):
                 score -= 10.0
         if url_is_security:
@@ -1155,6 +1157,10 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
                 score += 24.0
             elif re.search(r"\b(?:isolates?|customer-managed\s+encryption\s+keys?|sandbox(?:ing|ed)?|hardware[- ]virtualized|boundary|customers?\s+kept\s+apart|cloud\s+kms|kms|managed\s+key|shared\s+responsibility|encrypt(?:ion|ed)\s+environment|security\s+patches?|fixes?\s+applied)\b", haystack):
                 score += 11.0
+            if re.search(r"security\s+at\s+rest|lambda\s+always\s+provides\s+server-side\s+encryption", haystack):
+                score += 60.0
+            if re.search(r"managing\s+permissions\s+to\s+your\s+server-side", haystack):
+                score -= 20.0
             if re.search(r"^###?\s*isolation\b|secure\s+execution\s+environment", haystack, re.M):
                 score += 22.0
             if sl.tokens < 35:

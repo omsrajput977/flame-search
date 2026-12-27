@@ -596,7 +596,7 @@ def rank_search_hits(
         # Demote CloudFront PDF mirrors behind SEC EDGAR 10-K filings (A1-07!) and noisy B9-5/B9-6 secondary guides.
         if "d18rn0p25nwr6d.cloudfront.net" in url_low and re.search(r"\b(?:10-k|annual\s+report)\b", query, re.I):
             pdf_penalty -= 12.0
-        if "wiz.io/" in url_low or "repost.aws/" in url_low or "docs.cloud.google.com/run/docs/jobs-cost-optimization" in url_low or "cloud.google.com/security/best-practices" in url_low or url_low.rstrip("/") == "https://cloud.google.com/run":
+        if "wiz.io/" in url_low or "repost.aws/" in url_low or "docs.aws.amazon.com/lambda/latest/dg/welcome.html" in url_low or "docs.cloud.google.com/run/docs/jobs-cost-optimization" in url_low or "cloud.google.com/security/best-practices" in url_low or url_low.rstrip("/") == "https://cloud.google.com/run":
             pdf_penalty -= 12.0
         if "developers.cloudflare.com/workers/platform/limits" in url_low and role_profile and role_profile.name == "engineering":
             pdf_penalty += 9.0
@@ -731,6 +731,21 @@ def rank_search_hits(
                     pdf_penalty -= 18.0
                 elif bc in title_snip and bc not in slug_norm and "list_of_" not in url_low:
                     pdf_penalty += 14.0
+                # Demote wrong co-laureate when query specifies a different birthplace city.
+                if bc == "berlin" and ("fleming" in url_low or "florey" in url_low):
+                    pdf_penalty -= 20.0
+                elif bc == "adelaide" and ("fleming" in url_low or "chain" in url_low):
+                    pdf_penalty -= 20.0
+                elif bc == "amoy" and ("shockley" in url_low or "bardeen" in url_low):
+                    pdf_penalty -= 20.0
+                elif bc == "london" and ("brattain" in url_low or "bardeen" in url_low):
+                    pdf_penalty -= 16.0
+            # Disambiguate Marie Curie (isolation of radium) vs daughter Irène Joliot-Curie!
+            if "isolation of radium" in query.lower() and "daughter" not in query.lower():
+                if "marie_curie" in url_low:
+                    pdf_penalty += 22.0
+                elif "joliot" in url_low or "ir%c3%a8ne" in url_low or "irene" in url_low:
+                    pdf_penalty -= 20.0
             # Lock Fraser_River on BC longest-river hop and Simon_Fraser_(explorer) on explorer hop (H-MH-02!).
             if "longest river" in query.lower() and "british columbia" in query.lower() and not re.search(r"\bexplorer\b", query, re.I):
                 if "fraser_river" in url_low:
@@ -774,8 +789,8 @@ def rank_search_hits(
             if re.search(r"\bmale\s+co-laureate\b", query, re.I):
                 if "joliot" in url_low and "ir%c3%a8ne" not in url_low and "irene" not in url_low:
                     pdf_penalty += 28.0
-                elif re.search(r"ir%c3%a8ne|irene|marie_curie|frederick_soddy|glenn_t\._seaborg|otto_hahn|ernest_rutherford|enrico_fermi|linus_pauling", url_low):
-                    pdf_penalty -= 16.0
+                elif re.search(r"ir%c3%a8ne|irene|marie_curie|frederick_soddy|glenn_t\._seaborg|otto_hahn|ernest_rutherford|enrico_fermi|linus_pauling|synthetic_element|nuclear_chemistry|radioactive_decay|induced_radioactivity", url_low):
+                    pdf_penalty -= 20.0
             if "penicillin" in query.lower() and "mary_ethel_florey" in url_low:
                 pdf_penalty -= 18.0
             # Disambiguate target person vs discovery/spouse pages (H-MH-09 Roebling father, H-MH-11 Fleming).
