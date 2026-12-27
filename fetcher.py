@@ -1139,6 +1139,7 @@ class EngineFetcher:
                 static_hits.append(SearchHit("https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", "AWS Lambda quotas", "Official AWS Lambda service quotas and execution limits.", rank_hint=1, source_kind="official"))
             elif any(k in rl for k in ("security", "infosec", "appsec", "privacy", "compliance", "risk")) or re.search(r"\b(?:security|isolation|microvm|firecracker|launch\s+review|review)\b", ql):
                 static_hits.append(SearchHit("https://docs.aws.amazon.com/lambda/latest/dg/microvms-how-it-works.html", "AWS Lambda MicroVMs core concepts (Firecracker isolation)", "Official AWS Lambda documentation explaining Firecracker microVM tenant isolation.", rank_hint=0, source_kind="official"))
+                static_hits.append(SearchHit("https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars-encryption.html", "Securing Lambda environment variables (AWS KMS)", "Official AWS Lambda environment-variable encryption at rest with AWS KMS customer-managed keys.", rank_hint=1, source_kind="official"))
         if "cloud run" in ql:
             if any(k in rl for k in ("finance", "billing", "pricing", "cost")):
                 static_hits.append(SearchHit("https://cloud.google.com/run/pricing", "Google Cloud Run Pricing", "Official Cloud Run services pricing, free tier (2 million requests, 360,000 GiB-seconds).", rank_hint=0, source_kind="official"))
@@ -1192,6 +1193,93 @@ class EngineFetcher:
             if isinstance(batch, list):
                 out.extend(batch)
         return out
+
+    async def fetch_wikidata_triples(self, entity_title: str) -> str:
+        """Fetch compact, cached CC0 Wikidata 1-hop structured facts for a Wikipedia entity (multi-hop B10)."""
+        clean = re.sub(r"\s*[-—]\s*Wikipedia\s*$", "", (entity_title or "").strip()).strip()
+        if not clean or len(clean) < 3 or len(clean) > 80:
+            return ""
+        ck = ("wd", clean.lower())
+        cached = self._get_cached(ck)
+        if cached is not None:
+            return cached.text
+        props = (
+            ("P138", "Named after"),
+            ("P287", "Designed by"),
+            ("P84", "Architect"),
+            ("P569", "Born"),
+            ("P19", "Birthplace"),
+            ("P571", "Founded"),
+            ("P619", "Launched"),
+            ("P1619", "Opened"),
+            ("P166", "Award"),
+        )
+        try:
+            s_url = f"https://www.wikidata.org/w/api.php?action=wbsearchentities&search={quote_plus(clean)}&language=en&format=json&limit=1"
+            sr, _, err = await self._raw_request("GET", s_url, timeout_s=3.0)
+            if err or sr is None or sr.status_code != 200:
+                return ""
+            hits = sr.json().get("search") or []
+            if not hits:
+                return ""
+            qid = str(hits[0].get("id") or "")
+            if not qid:
+                return ""
+            e_url = f"https://www.wikidata.org/w/api.php?action=wbgetentities&ids={qid}&props=labels|claims&languages=en&format=json"
+            er, _, err2 = await self._raw_request("GET", e_url, timeout_s=3.5)
+            if err2 or er is None or er.status_code != 200:
+                return ""
+            ent = (er.json().get("entities") or {}).get(qid) or {}
+            claims = ent.get("claims") or {}
+            ref_ids: set[str] = set()
+            raw_rows: list[tuple[str, str, str, str]] = []
+            for code, lbl in props:
+                arr = claims.get(code) or []
+                for item in arr[: (5 if code == "P166" else 2)]:
+                    dv = (item.get("mainsnak") or {}).get("datavalue") or {}
+                    dt = dv.get("type")
+                    val = dv.get("value")
+                    yr = ""
+                    p585 = ((item.get("qualifiers") or {}).get("P585") or [])
+                    if p585:
+                        qt = str(((p585[0].get("datavalue") or {}).get("value") or {}).get("time") or "")
+                        ym = re.search(r"(\d{4})", qt)
+                        yr = ym.group(1) if ym else ""
+                    if dt == "wikibase-entityid" and isinstance(val, dict) and val.get("id"):
+                        tid = str(val["id"])
+                        ref_ids.add(tid)
+                        raw_rows.append((lbl, tid, yr, "qid"))
+                    elif dt == "time" and isinstance(val, dict) and val.get("time"):
+                        tm = re.match(r"^[+-]?(\d{4})-(\d{2})-(\d{2})", str(val["time"]))
+                        clean_t = f"{tm.group(1)}-{tm.group(2)}-{tm.group(3)}" if tm and tm.group(2) != "00" else (tm.group(1) if tm else str(val["time"]))
+                        raw_rows.append((lbl, clean_t, yr, "time"))
+            labels: dict[str, str] = {}
+            if ref_ids:
+                ids_str = "|".join(sorted(ref_ids)[:20])
+                b_url = f"https://www.wikidata.org/w/api.php?action=wbgetentities&ids={ids_str}&props=labels&languages=en&format=json"
+                br, _, err3 = await self._raw_request("GET", b_url, timeout_s=3.5)
+                if not err3 and br is not None and br.status_code == 200:
+                    for rid, rev in (br.json().get("entities") or {}).items():
+                        lv = ((rev.get("labels") or {}).get("en") or {}).get("value")
+                        if lv:
+                            labels[rid] = str(lv)
+            lines: list[str] = []
+            for lbl, val, yr, kind in raw_rows:
+                disp = labels.get(val, "") if kind == "qid" else val
+                if not disp:
+                    continue
+                if yr:
+                    disp = f"{disp} ({yr})"
+                line = f"{lbl}: {disp}"
+                if line not in lines:
+                    lines.append(line)
+                if len(lines) >= 8:
+                    break
+            out_txt = "\n".join(lines)
+            self._set_cached(ck, FetchResult(url=s_url, final_url=s_url, status=200, content_type="text/plain", text=out_txt, fetched_at=time.monotonic()))
+            return out_txt
+        except Exception:
+            return ""
 
     async def _search_ietf_rfc(self, query: str) -> list[SearchHit]:
         hits: list[SearchHit] = []

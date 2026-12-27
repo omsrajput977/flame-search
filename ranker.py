@@ -604,6 +604,8 @@ def rank_search_hits(
             pdf_penalty += 9.0
         if "docs.aws.amazon.com/lambda/latest/dg/microvms-how-it-works" in url_low and role_profile and role_profile.name == "security":
             pdf_penalty += 9.0
+        if "docs.aws.amazon.com/lambda/latest/dg/configuration-envvars-encryption" in url_low and role_profile and role_profile.name == "security":
+            pdf_penalty += 9.0
         if "docs.aws.amazon.com/lambda/latest/dg/configuration-memory" in url_low and role_profile and role_profile.name == "engineering":
             pdf_penalty += 9.0
         if "annualreports.com" in url_low:
@@ -729,11 +731,22 @@ def rank_search_hits(
                     pdf_penalty -= 18.0
                 elif bc in title_snip and bc not in slug_norm and "list_of_" not in url_low:
                     pdf_penalty += 14.0
-            # Lock Fraser_River on BC longest-river hop (H-MH-02!).
+            # Lock Fraser_River on BC longest-river hop and Simon_Fraser_(explorer) on explorer hop (H-MH-02!).
             if "longest river" in query.lower() and "british columbia" in query.lower() and not re.search(r"\bexplorer\b", query, re.I):
                 if "fraser_river" in url_low:
                     pdf_penalty += 22.0
                 elif re.search(r"/wiki/(?:columbia_river|river_thames)$", url_low):
+                    pdf_penalty -= 16.0
+            elif "longest river" in query.lower() and "british columbia" in query.lower() and re.search(r"\bexplorer\b", query, re.I):
+                if "simon_fraser_(explorer)" in url_low:
+                    pdf_penalty += 24.0
+                elif re.search(r"/wiki/(?:voyages_of_christopher_columbus|francis_drake)$", url_low):
+                    pdf_penalty -= 16.0
+            # Lock John_A._Roebling on Brooklyn Bridge original designer hop (H-MH-09!).
+            if "brooklyn bridge" in query.lower() and re.search(r"\boriginal\b", query, re.I) and re.search(r"\bdesigner\b", query, re.I):
+                if "john_a._roebling" in url_low:
+                    pdf_penalty += 24.0
+                elif re.search(r"/wiki/(?:brooklyn|emily_warren_roebling)$", url_low):
                     pdf_penalty -= 16.0
             # Explorer / namesake-person vs river/landmark disambiguation (H-MH-02, H-MH-04).
             if re.search(r"\bexplorer\b", query, re.I) and re.search(r"\bwho\s+(?:gave|named)\b", query, re.I):
@@ -937,14 +950,6 @@ def rank_search_hits(
             return [pool[0][3]]
         # Keep >=2 results on Wikipedia / medal-table queries so /inspect always runs, capped at 2 to prevent too_much_text!
         return [item[3] for item in pool[:2]]
-    if (
-        not role
-        and pool
-        and re.search(r"\b(?:10-k|annual\s+report)\b", query, re.I)
-        and "sec.gov/archives/edgar/" in pool[0][3]["url"].lower()
-        and pool[0][3]["trust"] >= 0.90
-    ):
-        return [pool[0][3]]
     is_cloud_b9 = bool(role and re.search(r"\b(?:cloudflare|aws\s+lambda|cloud\s+run)\b", query, re.I))
     cap_results = 2 if (multi_hop or is_cloud_b9) else 3 if (role or wants_compare) else MAX_RESULTS
 

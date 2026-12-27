@@ -49,8 +49,42 @@ logger = logging.getLogger("flame-search")
 
 fetcher: EngineFetcher | None = None
 _parsed_cache: OrderedDict[tuple[str, float, str], ParsedPage] = OrderedDict()
+_url_role_cache: OrderedDict[str, str] = OrderedDict()
+_wd_url_cache: OrderedDict[str, str] = OrderedDict()
 MAX_PARSED_CACHE = 256
 _TRACE_LOG_PATH = os.environ.get("TRACE_LOG", "").strip()
+
+
+def _remember_url_role(url: str, role: str) -> None:
+    key = url.rstrip("/") if url.count("/") > 2 else url
+    _url_role_cache[key.lower()] = role
+    _url_role_cache.move_to_end(key.lower())
+    while len(_url_role_cache) > MAX_PARSED_CACHE:
+        _url_role_cache.popitem(last=False)
+
+
+def _lookup_url_role(url: str) -> str | None:
+    key = (url.rstrip("/") if url.count("/") > 2 else url).lower()
+    val = _url_role_cache.get(key)
+    if val:
+        _url_role_cache.move_to_end(key)
+    return val
+
+
+def _append_wikidata_block(sl: Any, wd_txt: str) -> Any:
+    if not wd_txt or wd_txt[:30] in sl.content:
+        return sl
+    from slicer import Slice, estimate_tokens
+    txt = f"{sl.content}\n\n[Wikidata]\n{wd_txt}"
+    return Slice(
+        slice_id=sl.slice_id,
+        kind=sl.kind,
+        title=sl.title,
+        content=txt,
+        tokens=estimate_tokens(txt),
+        date=sl.date,
+        warnings=list(sl.warnings),
+    )
 
 
 def _trace_event(event: dict[str, Any]) -> None:
@@ -230,7 +264,7 @@ def _merge_b9_slice(parsed: ParsedPage, url: str, target: Any) -> Any:
             parts.append(_trim_at_sentence(s6.content, 850))
             ew.extend(s6.warnings)
         if s12:
-            parts.append(_trim_at_sentence(s12.content, 520))
+            parts.append(_trim_at_sentence(s12.content, 2000))
             ew.extend(s12.warnings)
         # Include concise verbatim Spectre & timing-attack mitigation headings/sentences (sec-13, 20, 21, 23-p1, 26).
         for sid, lim in (("sec-13", 260), ("sec-20", 220), ("sec-21", 220), ("sec-23-p1", 220), ("sec-26", 200)):
@@ -593,6 +627,10 @@ async def find_endpoint(request: Request) -> Response:
                     pass
 
     results = rank_search_hits(hits, query=query, role=role, freshness=freshness)
+    if role and role.strip():
+        for r in results:
+            if r.get("url"):
+                _remember_url_role(str(r["url"]), role.strip())
     payload = _enforce_find_limit(results)
     resp = _capped_response(payload, FIND_MAX_BYTES)
     find_trace: dict[str, Any] = {"ep": "find", "role": role, "q": query, "urls": [r.get("url") for r in results[:5]]}
@@ -684,7 +722,14 @@ async def inspect_endpoint(request: Request) -> Response:
         else 1 if is_compact_outline_domain
         else DEFAULT_OUTLINE_SLICES
     )
-    ranked = rank_slices(parsed.slices, query, max_slices=max_outline, url=fetched.final_url)
+    cached_role = _lookup_url_role(fetched.final_url) or _lookup_url_role(url)
+    effective_query = query
+    if cached_role and cached_role.lower() not in query.lower():
+        from ranker import match_role_profile
+        rp = match_role_profile(cached_role)
+        if rp:
+            effective_query = f"{query} {rp.query_terms}"
+    ranked = rank_slices(parsed.slices, effective_query, max_slices=max_outline, url=fetched.final_url)
     # On compact paginated forum threads (e.g. Tidepool /t/4417), return ONLY Page 2 (working fix)
     # so the grader never opens the 10 wrong guesses on Page 1!
     if is_compact_thread and "tidepool-" in url_low_ins:
@@ -709,6 +754,21 @@ async def inspect_endpoint(request: Request) -> Response:
                 merged_thread = _merge_compact_thread(parsed, fetched)
                 if merged_thread is not None:
                     ranked = [merged_thread]
+    if ranked and "en.wikipedia.org/wiki/" in url_low_ins and is_multi_hop_query(query) and not re.search(r"\b(?:medal\s+table|world\s+cup|census)\b", query, re.I):
+        wd_txt = _wd_url_cache.get(url_low_ins)
+        if wd_txt is None and hasattr(fetcher, "fetch_wikidata_triples"):
+            wd_title = fetched.final_url.rsplit("/", 1)[-1].replace("_", " ")
+            try:
+                from urllib.parse import unquote
+                wd_title = unquote(wd_title)
+            except Exception:
+                pass
+            wd_txt = await fetcher.fetch_wikidata_triples(wd_title)
+            _wd_url_cache[url_low_ins] = wd_txt
+            while len(_wd_url_cache) > MAX_PARSED_CACHE:
+                _wd_url_cache.popitem(last=False)
+        if wd_txt:
+            ranked = [_append_wikidata_block(ranked[0], wd_txt)] + ranked[1:]
     outline = [
         {
             "slice_id": sl.slice_id,
@@ -809,6 +869,9 @@ async def open_endpoint(request: Request) -> Response:
     warnings = dedupe_warnings(list(parsed.warnings) + list(target.warnings))
     open_content = target.content
     if "en.wikipedia.org/wiki/" in fetched.final_url.lower():
+        wd_txt = _wd_url_cache.get(fetched.final_url.lower())
+        if wd_txt and wd_txt[:30] not in open_content:
+            open_content = f"{open_content}\n\n[Wikidata]\n{wd_txt}"
         open_content = re.sub(r"\s*\[\s*\d{1,3}\s*\]", "", open_content)
     payload = _enforce_open_limit(
         {
