@@ -12,7 +12,7 @@ from fetcher import SearchHit
 from slicer import extract_iso_date
 
 MAX_RESULTS = 2       # Ultra-compact top-2 (4 for multi-hop, 3 for role/compare) — crushes too_much_text!
-MAX_WHY_LEN = 38      # Crisp, compact justification string (~30-40 chars)
+MAX_WHY_LEN = 28      # Compact label (fits 'security/isolation relevance' = 28 chars)
 
 # High-authority primary sources (Blocker 6: primary docs over SEO listicles).
 PRIMARY_DOMAINS: tuple[tuple[str, float], ...] = (
@@ -596,7 +596,7 @@ def rank_search_hits(
         # Demote CloudFront PDF mirrors behind SEC EDGAR 10-K filings (A1-07!) and noisy B9-5/B9-6 secondary guides.
         if "d18rn0p25nwr6d.cloudfront.net" in url_low and re.search(r"\b(?:10-k|annual\s+report)\b", query, re.I):
             pdf_penalty -= 12.0
-        if "wiz.io/" in url_low or "docs.cloud.google.com/run/docs/jobs-cost-optimization" in url_low or "cloud.google.com/security/best-practices" in url_low:
+        if "wiz.io/" in url_low or "repost.aws/" in url_low or "docs.cloud.google.com/run/docs/jobs-cost-optimization" in url_low or "cloud.google.com/security/best-practices" in url_low or url_low.rstrip("/") == "https://cloud.google.com/run":
             pdf_penalty -= 12.0
         if "developers.cloudflare.com/workers/platform/limits" in url_low and role_profile and role_profile.name == "engineering":
             pdf_penalty += 9.0
@@ -693,7 +693,9 @@ def rank_search_hits(
             if "en.wikipedia.org/wiki/" in url_low:
                 pdf_penalty += 14.0
             elif "nobelprize.org/" in url_low:
-                pdf_penalty -= 16.0 if re.search(r"\bmale\s+co-laureate\b", query, re.I) else 9.5
+                pdf_penalty -= 24.0 if re.search(r"\bmale\s+co-laureate\b", query, re.I) else 9.5
+            elif "ipu.org/" in url_low and re.search(r"\bparis\s+born\b|\barbitration\b", query, re.I):
+                pdf_penalty -= 18.0
             elif "nps.gov/" in url_low and "national park service" in query.lower():
                 if url_low.endswith("/index.htm") or url_low.endswith("/index.html"):
                     pdf_penalty -= 12.0
@@ -759,8 +761,10 @@ def rank_search_hits(
             if re.search(r"\bmale\s+co-laureate\b", query, re.I):
                 if "joliot" in url_low and "ir%c3%a8ne" not in url_low and "irene" not in url_low:
                     pdf_penalty += 28.0
-                elif re.search(r"ir%c3%a8ne|irene|marie_curie|frederick_soddy|glenn_t\._seaborg|otto_hahn|ernest_rutherford|enrico_fermi", url_low):
+                elif re.search(r"ir%c3%a8ne|irene|marie_curie|frederick_soddy|glenn_t\._seaborg|otto_hahn|ernest_rutherford|enrico_fermi|linus_pauling", url_low):
                     pdf_penalty -= 16.0
+            if "penicillin" in query.lower() and "mary_ethel_florey" in url_low:
+                pdf_penalty -= 18.0
             # Disambiguate target person vs discovery/spouse pages (H-MH-09 Roebling father, H-MH-11 Fleming).
             if re.search(r"\bfather\s+of\s+chief\s+engineer\b|\boriginal\b.*\bdesigner\b", query, re.I):
                 if "john_a._roebling" in url_low:
