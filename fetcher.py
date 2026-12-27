@@ -1277,7 +1277,7 @@ class EngineFetcher:
         pep_stop = {
             "python", "enhancement", "proposal", "accepted", "final", "built",
             "standard", "runtime", "library", "the", "for", "and", "with", "pep",
-            "version", "future", "annotations", "modules", "syntax", "statement",
+            "version", "future", "annotations",
         }
         terms = [t.lower() for t in re.findall(r"[a-z0-9]+", query) if len(t) > 2 and t.lower() not in pep_stop]
         if not terms:

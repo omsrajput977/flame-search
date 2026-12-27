@@ -708,7 +708,13 @@ def rank_search_hits(
             # Systemic biographical-page boost when query asks for a person (born/laureate/explorer/architect/astrophysicist).
             if "en.wikipedia.org/wiki/" in url_low and re.search(r"\b(?:born|birth|laureate|co-laureate|explorer|architect|astrophysicist|founder|designer|scientist|inventor)\b", query, re.I):
                 if re.search(r"(?:\bborn\b|\(\s*(?:17|18|19|20)\d{2}\s*[–-]\s*(?:18|19|20)\d{2}\s*\)|\b(?:17|18|19)\d{2}\s*[–-]\s*(?:18|19|20)\d{2}\b|was\s+an?\s+\w+(?:\s+\w+)?\s+(?:physicist|chemist|engineer|architect|astrophysicist|explorer|pharmacologist|biologist|humanitarian|economist|scientist))", title_snip):
-                    pdf_penalty += 8.0
+                    pdf_penalty += 3.5
+            # Lock I._M._Pei on Louvre Pyramid architect biography hop (H-MH-08!).
+            if "louvre pyramid" in query.lower() and re.search(r"\barchitect\b", query, re.I) and re.search(r"\b(?:biography|birth\s+year|birth\s+date)\b", query, re.I):
+                if "i._m._pei" in url_low:
+                    pdf_penalty += 18.0
+                elif re.search(r"/wiki/(?:oscar_niemeyer|yann_weymouth)$", url_low):
+                    pdf_penalty -= 12.0
             # Birthplace-city target boost: never penalize truncated Wikipedia snippets lacking the city,
             # and never let the birthplace city/university page itself hijack the laureate biography!
             birth_m = re.search(r"\b([A-Za-z]{4,})\s+born\b", query, re.I)

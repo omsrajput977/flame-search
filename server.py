@@ -618,15 +618,21 @@ async def inspect_endpoint(request: Request) -> Response:
     has_injection = any(w.get("code") == "injection" for w in parsed.warnings)
     is_compact_thread = fetched.pages_fetched >= 2 and len(parsed.slices) <= 18
     url_low_ins = fetched.final_url.lower()
-    is_compact_outline_domain = any(
+    is_rich_multi_section_domain = any(
         d in url_low_ins
         for d in (
-            "en.wikipedia.org/wiki/",
             "developers.cloudflare.com/workers/",
             "aws.amazon.com/lambda/",
             "docs.aws.amazon.com/lambda/",
             "cloud.google.com/run/",
             "docs.cloud.google.com/run/",
+            "aclanthology.org/",
+        )
+    )
+    is_compact_outline_domain = any(
+        d in url_low_ins
+        for d in (
+            "en.wikipedia.org/wiki/",
             "sec.gov/",
             "peps.python.org/",
             "rfc-editor.org/",
@@ -644,6 +650,7 @@ async def inspect_endpoint(request: Request) -> Response:
     max_outline = (
         len(parsed.slices)
         if ((has_injection and len(parsed.slices) <= 8) or is_compact_thread)
+        else 6 if is_rich_multi_section_domain
         else 2 if is_compact_outline_domain
         else DEFAULT_OUTLINE_SLICES
     )
