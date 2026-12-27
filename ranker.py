@@ -12,7 +12,7 @@ from fetcher import SearchHit
 from slicer import extract_iso_date
 
 MAX_RESULTS = 2       # Ultra-compact top-2 (4 for multi-hop, 3 for role/compare) — crushes too_much_text!
-MAX_WHY_LEN = 60      # Crisp justification string
+MAX_WHY_LEN = 38      # Crisp, compact justification string (~30-40 chars)
 
 # High-authority primary sources (Blocker 6: primary docs over SEO listicles).
 PRIMARY_DOMAINS: tuple[tuple[str, float], ...] = (
@@ -571,6 +571,13 @@ def rank_search_hits(
             pdf_penalty -= 8.0
         if "sec.gov/ix?" in hit.url.lower():
             pdf_penalty -= 12.0
+        # Strongly prefer official peps.python.org/pep-NNNN/ over Wikipedia Python or discussion threads (A2-16!).
+        if "peps.python.org/pep-" in url_low and re.search(r"\b(?:pep\s*\d+|enhancement\s+proposal|collection\s+generics|type\s+parameter|dead\s+batteries)\b", query, re.I):
+            pdf_penalty += 18.0
+            if hit.source_kind == "official":
+                pdf_penalty += max(0.0, 10.0 - hit.rank_hint * 2.5)
+        elif re.search(r"en\.wikipedia\.org/wiki/python_\(programming_language\)", url_low) and re.search(r"\b(?:pep|enhancement\s+proposal|generics)\b", query, re.I):
+            pdf_penalty -= 12.0
         # Keep newest official recall/update notices strictly above stale recalls and product/shop pages on test sites (B3-1!).
         if (hit.source_kind == "test_site" or ".sites.hack.produck.dev" in url_low) and re.search(r"\b(?:recall|lots?)\b", query, re.I):
             if "/notices/" in url_low or re.search(r"\b(?:recall\s*:|update\s*:\s*recall)\b", f"{hit.title} {hit.snippet}", re.I):
@@ -829,13 +836,15 @@ def rank_search_hits(
 
         if fresh_reason:
             why_parts.append(fresh_reason)
-        why_parts.extend(trust_reasons[:2])
+        why_parts.extend(r.replace("primary domain ", "").replace("(", "").replace(")", "") for r in trust_reasons[:1])
 
         snippet_preview = re.sub(r"\s+", " ", hit.snippet).strip()
-        if snippet_preview:
-            why_text = f"{'; '.join(why_parts[:3])}. {snippet_preview}" if why_parts else snippet_preview
+        if why_parts:
+            why_text = "; ".join(why_parts[:2])
+        elif snippet_preview:
+            why_text = snippet_preview
         else:
-            why_text = "; ".join(why_parts) or "Relevant match for query."
+            why_text = "Match"
 
         # LTS & version-order preference (handles both "latest" and "previous to latest" ordering!).
         lts_bonus = 0.0

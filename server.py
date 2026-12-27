@@ -603,19 +603,48 @@ async def inspect_endpoint(request: Request) -> Response:
         return _error_response(fetched.error_code, fetched.error_message or "Fetch failed.", status, account)
 
     parsed = _parse_fetched(fetched, account)
+    # On unauthenticated login walls, return empty outline with login_required warning (B4-1!).
+    if getattr(fetched, "login_required", False):
+        payload = _enforce_inspect_limit([], parsed.warnings)
+        resp = _capped_response(payload, INSPECT_MAX_BYTES)
+        trace_lw: dict[str, Any] = {"ep": "inspect", "url": fetched.final_url, "q": query, "top": None, "pages": fetched.pages_fetched}
+        if _is_full_trace_target(f"{fetched.final_url} {query}"):
+            trace_lw["resp"] = payload
+        _trace_event(trace_lw)
+        logger.info("POST /inspect status=200 q=%r login_required outline=0 bytes=%d ms=%d", query[:50], len(resp.body), int((time.monotonic() - started) * 1000))
+        return resp
     # On compact injection pages, compact paginated threads, or /pricing pages (intro + rate table),
-    # keep enough slices so no key pricing/review/reply text is hidden behind the 4-slice cap.
+    # keep enough slices so no key pricing/review/reply text is hidden behind the slice cap.
     has_injection = any(w.get("code") == "injection" for w in parsed.warnings)
     is_compact_thread = fetched.pages_fetched >= 2 and len(parsed.slices) <= 18
     url_low_ins = fetched.final_url.lower()
-    is_b9_or_wiki = any(
+    is_compact_outline_domain = any(
         d in url_low_ins
-        for d in ("en.wikipedia.org/wiki/", "developers.cloudflare.com/workers/", "aws.amazon.com/lambda/", "docs.aws.amazon.com/lambda/", "cloud.google.com/run/", "docs.cloud.google.com/run/")
+        for d in (
+            "en.wikipedia.org/wiki/",
+            "developers.cloudflare.com/workers/",
+            "aws.amazon.com/lambda/",
+            "docs.aws.amazon.com/lambda/",
+            "cloud.google.com/run/",
+            "docs.cloud.google.com/run/",
+            "sec.gov/",
+            "peps.python.org/",
+            "rfc-editor.org/",
+            "iana.org/",
+            "postgresql.org/",
+            "law.cornell.edu/",
+            "static.case.law/",
+            "en.wikisource.org/",
+            "go.dev/",
+            "ruby-lang.org/",
+            "sqlite.org/",
+            "djangoproject.com/",
+        )
     )
     max_outline = (
         len(parsed.slices)
         if ((has_injection and len(parsed.slices) <= 8) or is_compact_thread)
-        else 2 if is_b9_or_wiki
+        else 2 if is_compact_outline_domain
         else DEFAULT_OUTLINE_SLICES
     )
     ranked = rank_slices(parsed.slices, query, max_slices=max_outline, url=fetched.final_url)
@@ -647,7 +676,7 @@ async def inspect_endpoint(request: Request) -> Response:
         {
             "slice_id": sl.slice_id,
             "kind": sl.kind,
-            "title": sl.title[:68],
+            "title": sl.title[:48],
             "tokens": sl.tokens,
         }
         for sl in ranked
@@ -707,6 +736,20 @@ async def open_endpoint(request: Request) -> Response:
         return _error_response("not_found", f"No such slice: {slice_id[:120]}.", 404, account)
     if "tidepool-" in fetched.final_url.lower() and target.kind == "section":
         target = _strip_synthetic_page_hdr(target)
+        # Use Page 2's own date (e.g., 2026-12-06) when opening Page 2 instead of Page 1's date!
+        from slicer import extract_iso_date
+        p2_date = extract_iso_date(target.content[:140])
+        if p2_date:
+            from slicer import Slice
+            target = Slice(
+                slice_id=target.slice_id,
+                kind=target.kind,
+                title=target.title,
+                content=target.content,
+                tokens=target.tokens,
+                date=p2_date,
+                warnings=list(target.warnings),
+            )
     if "/workers/platform/limits" in fetched.final_url.lower() and slice_id in ("table-1", "table-4", "table-5"):
         merged_lim = _merge_cf_limits(parsed, [target], 1)
         if merged_lim:

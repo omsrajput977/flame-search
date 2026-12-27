@@ -1274,7 +1274,13 @@ class EngineFetcher:
             except Exception:
                 return []
 
-        terms = [t.lower() for t in re.findall(r"[a-z0-9]+", query) if len(t) > 2]
+        pep_stop = {
+            "python", "enhancement", "proposal", "accepted", "final", "built",
+            "standard", "runtime", "library", "the", "for", "and", "with", "pep",
+        }
+        terms = [t.lower() for t in re.findall(r"[a-z0-9]+", query) if len(t) > 2 and t.lower() not in pep_stop]
+        if not terms:
+            terms = [t.lower() for t in re.findall(r"[a-z0-9]+", query) if len(t) > 2]
         scored: list[tuple[int, str, dict[str, Any]]] = []
         for num, info in peps.items():
             if not isinstance(info, dict):
@@ -1282,6 +1288,8 @@ class EngineFetcher:
             title = str(info.get("title") or "")
             hay = f"pep {num} {title}".lower()
             hits_count = sum(1 for t in set(terms) if t in hay)
+            if hits_count == 0:
+                continue
             status = str(info.get("status") or "")
             if status in ("Accepted", "Final"):
                 hits_count += 1
