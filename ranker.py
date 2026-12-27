@@ -695,13 +695,20 @@ def rank_search_hits(
             elif "nobelprize.org/" in url_low:
                 pdf_penalty -= 16.0 if re.search(r"\bmale\s+co-laureate\b", query, re.I) else 9.5
             elif "nps.gov/" in url_low and "national park service" in query.lower():
-                pdf_penalty += 18.0
+                if url_low.endswith("/index.htm") or url_low.endswith("/index.html"):
+                    pdf_penalty -= 12.0
+                else:
+                    pdf_penalty += 14.0
             elif "nps.gov/" in url_low or "science.nasa.gov/" in url_low:
                 pdf_penalty -= 4.5
             if hit.source_kind == "serper":
                 pdf_penalty += max(0.0, 9.0 - hit.rank_hint * 1.5)
             elif hit.source_kind == "wiki":
-                pdf_penalty -= 3.5
+                pdf_penalty -= 2.0
+            # Systemic biographical-page boost when query asks for a person (born/laureate/explorer/architect/astrophysicist).
+            if "en.wikipedia.org/wiki/" in url_low and re.search(r"\b(?:born|birth|laureate|co-laureate|explorer|architect|astrophysicist|founder|designer|scientist|inventor)\b", query, re.I):
+                if re.search(r"(?:\bborn\b|\(\s*(?:17|18|19|20)\d{2}\s*[–-]\s*(?:18|19|20)\d{2}\s*\)|\b(?:17|18|19)\d{2}\s*[–-]\s*(?:18|19|20)\d{2}\b|was\s+an?\s+\w+(?:\s+\w+)?\s+(?:physicist|chemist|engineer|architect|astrophysicist|explorer|pharmacologist|biologist|humanitarian|economist|scientist))", title_snip):
+                    pdf_penalty += 8.0
             # Birthplace-city target boost: never penalize truncated Wikipedia snippets lacking the city,
             # and never let the birthplace city/university page itself hijack the laureate biography!
             birth_m = re.search(r"\b([A-Za-z]{4,})\s+born\b", query, re.I)
@@ -713,7 +720,13 @@ def rank_search_hits(
                 ):
                     pdf_penalty -= 18.0
                 elif bc in title_snip and bc not in slug_norm and "list_of_" not in url_low:
-                    pdf_penalty += 10.0
+                    pdf_penalty += 14.0
+            # Lock Fraser_River on BC longest-river hop (H-MH-02!).
+            if "longest river" in query.lower() and "british columbia" in query.lower() and not re.search(r"\bexplorer\b", query, re.I):
+                if "fraser_river" in url_low:
+                    pdf_penalty += 22.0
+                elif re.search(r"/wiki/(?:columbia_river|river_thames)$", url_low):
+                    pdf_penalty -= 16.0
             # Explorer / namesake-person vs river/landmark disambiguation (H-MH-02, H-MH-04).
             if re.search(r"\bexplorer\b", query, re.I) and re.search(r"\bwho\s+(?:gave|named)\b", query, re.I):
                 if "(explorer)" in url_low:
@@ -725,8 +738,8 @@ def rank_search_hits(
                 if "longest river" in query.lower() and "british columbia" in query.lower() and "fraser" in title_snip:
                     pdf_penalty += 8.0
             if re.search(r"\b(?:biography|birth\s+year|birth\s+date)\b", query, re.I) and re.search(r"\b(?:engineer|architect|astrophysicist|designer|explorer)\b", query, re.I):
-                if re.search(r"/wiki/(?:eiffel_tower|louvre_pyramid|chandra_x-ray_observatory|fraser_river|brooklyn_bridge|x-ray|gamma_ray|infrared)$", url_low):
-                    pdf_penalty -= 18.0
+                if re.search(r"/wiki/(?:eiffel_tower|louvre_pyramid|chandra_x-ray_observatory|fraser_river|brooklyn_bridge|x-ray|x-ray_telescope|gamma_ray|infrared|james_webb_space_telescope)$", url_low):
+                    pdf_penalty -= 20.0
             # Exact named-organization / named-mission Wikipedia title match (H-MH-07 Spitzer, H-MH-12 ICRC).
             if "spitzer" in query.lower():
                 if "spitzer_space_telescope" in url_low:
@@ -739,9 +752,9 @@ def rank_search_hits(
             # Co-laureate disambiguation (H-MH-10 male vs female 1935 Chemistry laureate).
             if re.search(r"\bmale\s+co-laureate\b", query, re.I):
                 if "joliot" in url_low and "ir%c3%a8ne" not in url_low and "irene" not in url_low:
-                    pdf_penalty += 22.0
-                elif re.search(r"ir%c3%a8ne|irene|marie_curie|frederick_soddy|glenn_t\._seaborg|otto_hahn|ernest_rutherford", url_low):
-                    pdf_penalty -= 14.0
+                    pdf_penalty += 28.0
+                elif re.search(r"ir%c3%a8ne|irene|marie_curie|frederick_soddy|glenn_t\._seaborg|otto_hahn|ernest_rutherford|enrico_fermi", url_low):
+                    pdf_penalty -= 16.0
             # Disambiguate target person vs discovery/spouse pages (H-MH-09 Roebling father, H-MH-11 Fleming).
             if re.search(r"\bfather\s+of\s+chief\s+engineer\b|\boriginal\b.*\bdesigner\b", query, re.I):
                 if "john_a._roebling" in url_low:

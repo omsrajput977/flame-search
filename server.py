@@ -531,11 +531,11 @@ async def find_endpoint(request: Request) -> Response:
         queries = build_search_queries(query, role)
         tasks = [fetcher.search_serper(q, max_results=10) for q in queries]
         tasks.append(fetcher.search_official_apis(query, role=role) if role else fetcher.search_official_apis(query))
-        # For descriptive multi-hop queries with Serper active, skip raw MediaWiki keyword search so
-        # Google's semantic hits (Simon_Fraser_(explorer), I._M._Pei, joliot-curie) aren't drowned out!
+        # Blend MediaWiki search results with Serper on descriptive/multi-hop queries so Serper jitter
+        # never drops canonical Wikipedia biographies or landmarks (H-MH-02/04/07/10/11/12/13!).
         has_serper = bool(getattr(fetcher, "_serper_key", ""))
         if (not has_serper and is_multi_hop_query(query)) or (
-            not role and (not is_multi_hop_query(query) or re.search(r"\b(?:born|birth|nobel|designer|architect|explorer|prize)\b", query, re.I))
+            not role
         ) or re.search(r"\b(?:medal\s+table|world\s+cup|census)\b", query, re.I):
             tasks.append(fetcher.search_wikipedia(query, max_results=6))
         gathered = await asyncio.gather(*tasks, return_exceptions=True)
