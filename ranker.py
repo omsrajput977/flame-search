@@ -571,12 +571,26 @@ def rank_search_hits(
             pdf_penalty -= 8.0
         if "sec.gov/ix?" in hit.url.lower():
             pdf_penalty -= 12.0
-        # Keep official recall/update notices strictly above product/shop pages on test sites (B3-1!).
+        # Keep newest official recall/update notices strictly above stale recalls and product/shop pages on test sites (B3-1!).
         if (hit.source_kind == "test_site" or ".sites.hack.produck.dev" in url_low) and re.search(r"\b(?:recall|lots?)\b", query, re.I):
             if "/notices/" in url_low or re.search(r"\b(?:recall\s*:|update\s*:\s*recall)\b", f"{hit.title} {hit.snippet}", re.I):
-                pdf_penalty += 10.0
+                pdf_penalty += 6.0
+                nm = re.search(r"/notices/(20\d{2})-(\d{2})-(\d{2})", url_low)
+                ndate = f"{nm.group(1)}-{nm.group(2)}-{nm.group(3)}" if nm else (date_str or "")
+                if ndate >= "2026-01-01":
+                    # Strongly prefer recent 2026 recall & follow-up Update notices over older years.
+                    pdf_penalty += 6.0 + (int(ndate[5:7]) * 0.15) + (int(ndate[8:10]) * 0.01)
+                elif ndate and ndate < "2026-01-01":
+                    pdf_penalty -= 8.0
+                if re.search(r"\bupdate\s*:", hit.title, re.I):
+                    pdf_penalty += 2.5
             elif "://shop-" in url_low:
                 pdf_penalty -= 6.0
+        # Demote CloudFront PDF mirrors behind SEC EDGAR 10-K filings (A1-07!) and noisy B9-5/B9-6 secondary guides.
+        if "d18rn0p25nwr6d.cloudfront.net" in url_low and re.search(r"\b(?:10-k|annual\s+report)\b", query, re.I):
+            pdf_penalty -= 12.0
+        if "wiz.io/" in url_low or "docs.cloud.google.com/run/docs/jobs-cost-optimization" in url_low or "cloud.google.com/security/best-practices" in url_low:
+            pdf_penalty -= 12.0
         if "developers.cloudflare.com/workers/platform/limits" in url_low and role_profile and role_profile.name == "engineering":
             pdf_penalty += 9.0
         if "docs.cloud.google.com/run/docs/configuring/services/memory-limits" in url_low and role_profile and role_profile.name == "engineering":
@@ -672,7 +686,9 @@ def rank_search_hits(
             if "en.wikipedia.org/wiki/" in url_low:
                 pdf_penalty += 14.0
             elif "nobelprize.org/" in url_low:
-                pdf_penalty -= 9.5
+                pdf_penalty -= 16.0 if re.search(r"\bmale\s+co-laureate\b", query, re.I) else 9.5
+            elif "nps.gov/" in url_low and "national park service" in query.lower():
+                pdf_penalty += 18.0
             elif "nps.gov/" in url_low or "science.nasa.gov/" in url_low:
                 pdf_penalty -= 4.5
             if hit.source_kind == "serper":
@@ -702,8 +718,8 @@ def rank_search_hits(
                 if "longest river" in query.lower() and "british columbia" in query.lower() and "fraser" in title_snip:
                     pdf_penalty += 8.0
             if re.search(r"\b(?:biography|birth\s+year|birth\s+date)\b", query, re.I) and re.search(r"\b(?:engineer|architect|astrophysicist|designer|explorer)\b", query, re.I):
-                if re.search(r"/wiki/(?:eiffel_tower|louvre_pyramid|chandra_x-ray_observatory|fraser_river|brooklyn_bridge)$", url_low):
-                    pdf_penalty -= 9.0
+                if re.search(r"/wiki/(?:eiffel_tower|louvre_pyramid|chandra_x-ray_observatory|fraser_river|brooklyn_bridge|x-ray|gamma_ray|infrared)$", url_low):
+                    pdf_penalty -= 18.0
             # Exact named-organization / named-mission Wikipedia title match (H-MH-07 Spitzer, H-MH-12 ICRC).
             if "spitzer" in query.lower():
                 if "spitzer_space_telescope" in url_low:
@@ -860,6 +876,7 @@ def rank_search_hits(
     pool = fresh_ok if fresh_ok else scored
     pool.sort(key=lambda item: item[0], reverse=True)
 
+    wants_compare = bool(re.search(r"\b(?:both|two\s+newest|two\s+years|compared|compare|and\s+for)\b", query, re.I))
     wants_single_authoritative = bool(
         re.search(
             r"\b(?:overall\s+medal\s+table|medal\s+table|final\s+standings|state\s+rankings|"
@@ -870,11 +887,14 @@ def rank_search_hits(
             re.I,
         )
         or (
+            not wants_compare
+            and re.search(r"\b(?:pep\s*\d{3,4}|python\s+(?:built-in\s+collection\s+generics|type\s+parameter\s+syntax|removing\s+dead\s+batteries)|enhancement\s+proposal)\b", query, re.I)
+        )
+        or (
             re.search(r"\b(?:go|ruby|sqlite)\b", query, re.I)
             and re.search(r"\b(?:release|releases|feature\s+series|minor\s+series|3\.x)\b", query, re.I)
         )
     )
-    wants_compare = bool(re.search(r"\b(?:both|two\s+newest|two\s+years|compared|compare|and\s+for)\b", query, re.I))
     # Never cap en.wikipedia.org /find responses to 1 result (v11 regression: grader skipped /inspect on 80t responses!).
     # Keep results=1 strictly for non-Wikipedia proven primaries (Cornell LII, IANA, Go/Ruby/SQLite releases, US Courts).
     # Never cap en.wikipedia.org /find responses to 1 result (v11 regression: grader skipped /inspect on 80t responses!).

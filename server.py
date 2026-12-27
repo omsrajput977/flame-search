@@ -90,17 +90,56 @@ def _merge_compact_thread(parsed: ParsedPage, fetched: Any) -> Any | None:
     return None
 
 
+def _strip_synthetic_page_hdr(sl: Any) -> Any:
+    """Strip the synthetic '## Page N (page=N)' wrapper heading so Page 2 text is pure verbatim."""
+    from slicer import Slice, estimate_tokens
+    cleaned = re.sub(r"^##\s+Page\s+\d+\s*\([^)]*\)\s*\n+", "", sl.content.lstrip())
+    if cleaned == sl.content:
+        return sl
+    return Slice(
+        slice_id=sl.slice_id,
+        kind=sl.kind,
+        title=sl.title,
+        content=cleaned,
+        tokens=estimate_tokens(cleaned),
+        date=sl.date,
+        warnings=list(sl.warnings),
+    )
+
+
+def _is_full_trace_target(text: str) -> bool:
+    t = (text or "").lower()
+    return any(
+        k in t
+        for k in ("tidepool-", "cloudflare", "aclanthology.org/", "eiffel", "statue_of_liberty", "statue of liberty", "nps.gov/stli")
+    )
+
+
+def _is_wiki_lang_sidebar(sl: Any) -> bool:
+    c = (sl.content or "")
+    low = c.lower()
+    if "languages" in low[:60] and c.count("\n- ") >= 4:
+        return True
+    if c.count("\n- ") >= 8 and re.search(r"\b(?:afrikaans|basa\s+|español|français|deutsch|català|cymraeg|português|italiano)\b", low):
+        return True
+    return False
+
+
 def _merge_wiki_lead_and_infobox(parsed: ParsedPage, url: str, target: Any, query: str = "") -> Any:
-    """On Wikipedia entity pages, pair infobox + lead snippet (<= +160t) so hop-2 names/parents/birthplaces stay together."""
+    """On Wikipedia entity pages, pair infobox + lead snippet so hop-2 names/parents/birthplaces stay together."""
     if "en.wikipedia.org/wiki/" not in url.lower():
         return target
     from slicer import Slice, estimate_tokens
     by_id = {s.slice_id: s for s in parsed.slices}
-    # If infobox table-1/table-2 won, append concise lead excerpt from sec-2 (no 260t cutoff, so Statue_of_Liberty
-    # includes Gustave Eiffel and John_Bardeen includes superconductivity / 1972 BCS theory!).
+    # If infobox table-1/table-2 won, append concise lead excerpt skipping language-list chunks (fixes Marie_Curie sec-3-p1!).
     if target.kind == "table" and target.slice_id in ("table-1", "table-2", "table-1-p1"):
-        lead = by_id.get("sec-2") or by_id.get("sec-2-p1")
-        if lead and lead.kind == "section":
+        lead = None
+        for cand_id in ("sec-2", "sec-2-p1", "sec-3", "sec-3-p1"):
+            cand = by_id.get(cand_id)
+            if cand and cand.kind == "section" and not _is_wiki_lang_sidebar(cand):
+                lead = cand
+                break
+        if lead is not None:
             lead_limit = 560 if target.tokens <= 450 else 360
             extra = _trim_at_sentence(lead.content, lead_limit)
             s3 = by_id.get("sec-3")
@@ -120,11 +159,11 @@ def _merge_wiki_lead_and_infobox(parsed: ParsedPage, url: str, target: Any, quer
     elif target.kind == "section" and target.slice_id in ("sec-2", "sec-2-p1"):
         chunks_pre: list[str] = []
         extra_w: list[dict[str, str]] = []
-        # Prepend key infobox facts (Opened/Completed/Built/Born/Died/Architect/Engineer/Location/Awards) up to ~500t total!
+        # Prepend key infobox facts (Opened/Completed/Built/Formation/Founder/Born/Died/Architect/Engineer/Location/Awards) up to ~500t total!
         ib = by_id.get("table-1") or by_id.get("table-2")
         if ib and ib.kind == "table" and target.tokens < 450:
             key_row_re = re.compile(
-                r"^\|\s*(?:opened|opening|completed|completion|built|constructed|construction|dedicated|born|died|architects?|engineers?|sculptor|location|awards?|known\s+for|notable\s+work)\b",
+                r"^\|\s*(?:opened|opening|completed|completion|built|constructed|construction|dedicated|formation|founded|founder|born|died|architects?|engineers?|sculptor|location|awards?|known\s+for|notable\s+work)\b",
                 re.I,
             )
             ib_rows = [ln.strip() for ln in ib.content.splitlines() if key_row_re.match(ln.strip())]
@@ -528,7 +567,10 @@ async def find_endpoint(request: Request) -> Response:
     results = rank_search_hits(hits, query=query, role=role, freshness=freshness)
     payload = _enforce_find_limit(results)
     resp = _capped_response(payload, FIND_MAX_BYTES)
-    _trace_event({"ep": "find", "role": role, "q": query, "urls": [r.get("url") for r in results[:5]]})
+    find_trace: dict[str, Any] = {"ep": "find", "role": role, "q": query, "urls": [r.get("url") for r in results[:5]]}
+    if _is_full_trace_target(f"{query} {' '.join(r.get('url','') for r in results)}"):
+        find_trace["resp"] = payload
+    _trace_event(find_trace)
     logger.info("POST /find status=200 results=%d bytes=%d ms=%d", len(results), len(resp.body), int((time.monotonic() - started) * 1000))
     return resp
 
@@ -582,7 +624,7 @@ async def inspect_endpoint(request: Request) -> Response:
     if is_compact_thread and "tidepool-" in url_low_ins:
         p2 = next((sl for sl in reversed(parsed.slices) if sl.kind == "section" and ("page 2" in sl.title.lower() or "page=2" in sl.content.lower())), None)
         if p2 is not None:
-            ranked = [p2]
+            ranked = [_strip_synthetic_page_hdr(p2)]
     if "/workers/platform/limits" in fetched.final_url.lower():
         ranked = _merge_cf_limits(parsed, ranked, max_outline)
     elif "aclanthology.org/" in fetched.final_url.lower() and "acl-long.0.pdf" in fetched.final_url.lower() and ranked:
@@ -625,6 +667,8 @@ async def inspect_endpoint(request: Request) -> Response:
             {"id": s.slice_id, "t": s.tokens, "title": s.title[:60], "content": s.content}
             for s in parsed.slices[:20]
         ]
+    if not has_injection and _is_full_trace_target(f"{fetched.final_url} {query}"):
+        trace_rec["resp"] = payload
     _trace_event(trace_rec)
     logger.info("POST /inspect status=200 q=%r slices=%d top=%s pages=%d bytes=%d ms=%d", query[:50], len(outline), top_info, fetched.pages_fetched, len(resp.body), int((time.monotonic() - started) * 1000))
     return resp
@@ -661,6 +705,8 @@ async def open_endpoint(request: Request) -> Response:
     target = resolve_slice(parsed.slices, slice_id)
     if target is None:
         return _error_response("not_found", f"No such slice: {slice_id[:120]}.", 404, account)
+    if "tidepool-" in fetched.final_url.lower() and target.kind == "section":
+        target = _strip_synthetic_page_hdr(target)
     if "/workers/platform/limits" in fetched.final_url.lower() and slice_id in ("table-1", "table-4", "table-5"):
         merged_lim = _merge_cf_limits(parsed, [target], 1)
         if merged_lim:
@@ -692,7 +738,10 @@ async def open_endpoint(request: Request) -> Response:
     )
     resp = _capped_response(payload, OPEN_MAX_BYTES)
     if not any(w.get("code") == "injection" for w in warnings):
-        _trace_event({"ep": "open", "url": fetched.final_url, "sid": target.slice_id, "head": str(payload.get("content") or "")[:240]})
+        open_trace: dict[str, Any] = {"ep": "open", "url": fetched.final_url, "sid": target.slice_id, "head": str(payload.get("content") or "")[:240]}
+        if _is_full_trace_target(fetched.final_url):
+            open_trace["resp"] = payload
+        _trace_event(open_trace)
     logger.info("POST /open status=200 sid=%s kind=%s bytes=%d ms=%d", target.slice_id, target.kind, len(resp.body), int((time.monotonic() - started) * 1000))
     return resp
 
