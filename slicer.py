@@ -1149,8 +1149,6 @@ def rank_slices(slices: list[Slice], query: str, *, max_slices: int = MAX_OUTLIN
             if re.search(r"######?\s*example\b|aws\s+lambda\s+update-function|in\s+the\s+google\s+cloud\s+console", haystack):
                 score -= 10.0
         if url_is_security:
-            if re.search(r"\b(?:spectre|building\s+a\s+defense)\b", sl.title.lower()) and "spectre" not in q_lower:
-                score -= 28.0
             if re.search(r"\b(?:gvisor|firecracker|v8\s+isolat)\b", haystack):
                 score += 52.0
             elif re.search(r"\b(?:execution\s+environments|microvms?)\b", haystack):

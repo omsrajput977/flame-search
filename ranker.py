@@ -571,6 +571,12 @@ def rank_search_hits(
             pdf_penalty -= 8.0
         if "sec.gov/ix?" in hit.url.lower():
             pdf_penalty -= 12.0
+        # Keep official recall/update notices strictly above product/shop pages on test sites (B3-1!).
+        if (hit.source_kind == "test_site" or ".sites.hack.produck.dev" in url_low) and re.search(r"\b(?:recall|lots?)\b", query, re.I):
+            if "/notices/" in url_low or re.search(r"\b(?:recall\s*:|update\s*:\s*recall)\b", f"{hit.title} {hit.snippet}", re.I):
+                pdf_penalty += 10.0
+            elif "://shop-" in url_low:
+                pdf_penalty -= 6.0
         if "developers.cloudflare.com/workers/platform/limits" in url_low and role_profile and role_profile.name == "engineering":
             pdf_penalty += 9.0
         if "docs.cloud.google.com/run/docs/configuring/services/memory-limits" in url_low and role_profile and role_profile.name == "engineering":

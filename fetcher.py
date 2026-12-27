@@ -593,8 +593,19 @@ class EngineFetcher:
             if sub_main is None:
                 sub_articles = sub_soup.find_all("article")
                 sub_main = sub_articles[0] if len(sub_articles) == 1 else (sub_soup.body or sub_soup)
-            # Drop repeated header/nav/footer chrome from subsequent pages.
+            # Drop repeated header/nav/footer chrome from subsequent pages,
+            # while preserving per-reply author/date <header> elements inside forum posts!
             for chrome in sub_main.find_all(["nav", "footer", "header"]):
+                if chrome.name == "header":
+                    if chrome.find("time") is not None:
+                        continue
+                    if chrome.find_parent(["article", "li"]) is not None:
+                        continue
+                    anc_cls = " ".join(
+                        c for p in chrome.parents if isinstance(p, Tag) for c in (p.get("class") or [])
+                    ).lower()
+                    if re.search(r"\b(?:reply|post|comment|message|entry)\b", anc_cls):
+                        continue
                 if len(chrome.get_text(" ", strip=True)) < 400:
                     chrome.decompose()
             wrapper = base_soup.new_tag("section")

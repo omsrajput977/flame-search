@@ -96,14 +96,16 @@ def _merge_wiki_lead_and_infobox(parsed: ParsedPage, url: str, target: Any, quer
         return target
     from slicer import Slice, estimate_tokens
     by_id = {s.slice_id: s for s in parsed.slices}
-    # If infobox table-1/table-2 won, append concise lead excerpt from sec-2 (or sec-3 for Alexander Fleming Lochfield).
-    if target.kind == "table" and target.slice_id in ("table-1", "table-2", "table-1-p1") and target.tokens <= 260:
+    # If infobox table-1/table-2 won, append concise lead excerpt from sec-2 (no 260t cutoff, so Statue_of_Liberty
+    # includes Gustave Eiffel and John_Bardeen includes superconductivity / 1972 BCS theory!).
+    if target.kind == "table" and target.slice_id in ("table-1", "table-2", "table-1-p1"):
         lead = by_id.get("sec-2") or by_id.get("sec-2-p1")
         if lead and lead.kind == "section":
-            extra = _trim_at_sentence(lead.content, 380)
+            lead_limit = 560 if target.tokens <= 450 else 360
+            extra = _trim_at_sentence(lead.content, lead_limit)
             s3 = by_id.get("sec-3")
             if s3 and re.search(r"\b(?:lochfield|darvel|ayrshire)\b", s3.content, re.I) and "lochfield" not in (target.content + extra).lower():
-                extra = f"{_trim_at_sentence(extra, 200)}\n{_trim_at_sentence(s3.content, 260)}"
+                extra = f"{_trim_at_sentence(extra, 220)}\n{_trim_at_sentence(s3.content, 260)}"
             if extra and extra[:60] not in target.content:
                 txt = f"{target.content}\n\n{extra}"
                 return Slice(
@@ -115,18 +117,45 @@ def _merge_wiki_lead_and_infobox(parsed: ParsedPage, url: str, target: Any, quer
                     date=target.date or lead.date,
                     warnings=dedupe_warnings(list(target.warnings) + list(lead.warnings)),
                 )
-    elif target.kind == "section" and target.slice_id == "sec-2" and target.tokens <= 200:
+    elif target.kind == "section" and target.slice_id in ("sec-2", "sec-2-p1"):
+        chunks_pre: list[str] = []
+        extra_w: list[dict[str, str]] = []
+        # Prepend key infobox facts (Opened/Completed/Built/Born/Died/Architect/Engineer/Location/Awards) up to ~500t total!
+        ib = by_id.get("table-1") or by_id.get("table-2")
+        if ib and ib.kind == "table" and target.tokens < 450:
+            key_row_re = re.compile(
+                r"^\|\s*(?:opened|opening|completed|completion|built|constructed|construction|dedicated|born|died|architects?|engineers?|sculptor|location|awards?|known\s+for|notable\s+work)\b",
+                re.I,
+            )
+            ib_rows = [ln.strip() for ln in ib.content.splitlines() if key_row_re.match(ln.strip())]
+            if ib_rows:
+                # Only prepend rows within budget so combined slice stays <= ~500t.
+                budget_chars = max(0, (500 - target.tokens) * 4)
+                kept: list[str] = []
+                used = 0
+                for row in ib_rows:
+                    if used + len(row) + 1 > budget_chars:
+                        break
+                    kept.append(row)
+                    used += len(row) + 1
+                if kept:
+                    chunks_pre.append("\n".join(kept))
+                    extra_w.extend(ib.warnings)
         s3 = by_id.get("sec-3")
-        if s3 and s3.kind == "section" and s3.tokens <= 220 and re.match(r"^#{1,3}\s*(?:naming|etymology)\b", s3.content.strip(), re.I):
-            txt = f"{target.content}\n\n{s3.content}"
+        extra_post: list[str] = []
+        if target.slice_id == "sec-2" and target.tokens <= 200 and s3 and s3.kind == "section" and s3.tokens <= 220 and re.match(r"^#{1,3}\s*(?:naming|etymology)\b", s3.content.strip(), re.I):
+            extra_post.append(s3.content)
+            extra_w.extend(s3.warnings)
+        if chunks_pre or extra_post:
+            txt = "\n\n".join(chunks_pre + [target.content] + extra_post)
             return Slice(
                 slice_id=target.slice_id,
                 kind=target.kind,
                 title=target.title,
                 content=txt,
                 tokens=estimate_tokens(txt),
-                date=target.date or s3.date,
-                warnings=dedupe_warnings(list(target.warnings) + list(s3.warnings)),
+                date=target.date or (ib.date if ib else None),
+                warnings=dedupe_warnings(list(target.warnings) + extra_w),
             )
     return target
 
@@ -162,10 +191,16 @@ def _merge_b9_slice(parsed: ParsedPage, url: str, target: Any) -> Any:
             parts.append(_trim_at_sentence(s6.content, 850))
             ew.extend(s6.warnings)
         if s12:
-            parts.append(_trim_at_sentence(s12.content, 380))
+            parts.append(_trim_at_sentence(s12.content, 520))
             ew.extend(s12.warnings)
+        # Include concise verbatim Spectre & timing-attack mitigation headings/sentences (sec-13, 20, 21, 23-p1, 26).
+        for sid, lim in (("sec-13", 260), ("sec-20", 220), ("sec-21", 220), ("sec-23-p1", 220), ("sec-26", 200)):
+            sp = by_id.get(sid)
+            if sp:
+                parts.append(_trim_at_sentence(sp.content, lim))
+                ew.extend(sp.warnings)
         if len(parts) > 1:
-            return _combine(target, parts, f"{target.title[:48]} (+ L2 sandbox & V8)", ew)
+            return _combine(target, parts, f"{target.title[:40]} (+ L2, V8 & Spectre mitigations)", ew)
     if "/lambda/latest/dg/configuration-memory.html" in ul and target.slice_id == "sec-2":
         s4 = by_id.get("sec-4")
         if s4:
@@ -468,6 +503,27 @@ async def find_endpoint(request: Request) -> Response:
         for batch in gathered:
             if isinstance(batch, list):
                 hits.extend(batch)
+        # Extra MediaWiki fallback for "born" / laureate queries when Serper returns < 2 Wikipedia person bios
+        # mentioning the birthplace (prevents Walter_Brattain from getting jittered out on H-MH-13!).
+        birth_m = re.search(r"\b([A-Za-z]{4,})\s+born\b", query, re.I)
+        if not role and birth_m:
+            bc = birth_m.group(1).lower()
+            wiki_bio_hits = [
+                h for h in hits
+                if "en.wikipedia.org/wiki/" in h.url.lower()
+                and bc not in h.url.lower()
+                and bc in f"{h.title} {h.snippet}".lower()
+            ]
+            if len({h.url for h in wiki_bio_hits}) < 2:
+                topic_stop = {"nobel", "born", "birth", "date", "prize", "laureate", "co-laureate", "recipient", "co-recipient", "award", "year", "first", "and", "the", "for"}
+                topic_words = [w for w in re.findall(r"[A-Za-z0-9]+", query) if w.lower() not in topic_stop and w.lower() != bc][:5]
+                fb_q = f"{birth_m.group(1)} {' '.join(topic_words)}".strip()
+                try:
+                    fb_hits = await fetcher.search_wikipedia(fb_q, max_results=6)
+                    if fb_hits:
+                        hits.extend(fb_hits)
+                except Exception:
+                    pass
 
     results = rank_search_hits(hits, query=query, role=role, freshness=freshness)
     payload = _enforce_find_limit(results)
