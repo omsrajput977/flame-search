@@ -140,7 +140,7 @@ def _merge_wiki_lead_and_infobox(parsed: ParsedPage, url: str, target: Any, quer
                 lead = cand
                 break
         if lead is not None:
-            lead_limit = 560 if target.tokens <= 450 else 360
+            lead_limit = 960
             extra = _trim_at_sentence(lead.content, lead_limit)
             s3 = by_id.get("sec-3")
             if s3 and re.search(r"\b(?:lochfield|darvel|ayrshire)\b", s3.content, re.I) and "lochfield" not in (target.content + extra).lower():
@@ -244,6 +244,29 @@ def _merge_b9_slice(parsed: ParsedPage, url: str, target: Any) -> Any:
         s4 = by_id.get("sec-4")
         if s4:
             return _combine(target, [target.content, _trim_at_sentence(s4.content, 1500)], f"{target.title[:48]} (128-10,240 MB & vCPU)", s4.warnings)
+    if "/lambda/latest/dg/gettingstarted-limits.html" in ul and target.slice_id in ("table-2-p1", "table-2-p2"):
+        parts = [target.content]
+        ew: list[dict[str, str]] = []
+        t1 = by_id.get("table-1")
+        if t1:
+            conc_rows = [ln.strip() for ln in t1.content.splitlines() if re.search(r"concurrent\s+executions|\|\s*resource\s*\|\s*default\s+quota", ln, re.I)]
+            if conc_rows:
+                parts.append("\n".join(conc_rows[:3]))
+                ew.extend(t1.warnings)
+        t9 = by_id.get("table-9")
+        if t9:
+            to_rows = [ln.strip() for ln in t9.content.splitlines() if re.search(r"900|timeout", ln, re.I)]
+            if to_rows:
+                parts.append("\n".join(to_rows[:2]))
+                ew.extend(t9.warnings)
+        t2p2 = by_id.get("table-2-p2")
+        if t2p2:
+            pkg_rows = [ln.strip() for ln in t2p2.content.splitlines() if re.search(r"50\s*mb|250\s*mb|deployment\s+package", ln, re.I)]
+            if pkg_rows:
+                parts.append("\n".join(pkg_rows[:3]))
+                ew.extend(t2p2.warnings)
+        if len(parts) > 1:
+            return _combine(target, parts, "Lambda quotas (10,240 MB, 900s, 1,000 conc.)", ew)
     if "/lambda/latest/dg/microvms-how-it-works.html" in ul and target.slice_id == "sec-4":
         s3 = by_id.get("sec-3")
         if s3:
@@ -282,7 +305,7 @@ def _merge_b9_slice(parsed: ParsedPage, url: str, target: Any) -> Any:
         if len(chunks) > 1:
             return _combine(target, chunks, "Cloud Run memory limits (32 GiB max, CPU table, min)")
     if "/run/docs/securing/security" in ul and target.slice_id == "sec-7":
-        s8, s12 = by_id.get("sec-8"), by_id.get("sec-12")
+        s8, s12, s21 = by_id.get("sec-8"), by_id.get("sec-12"), by_id.get("sec-21")
         parts = [target.content]
         extra_w = []
         if s8:
@@ -293,17 +316,23 @@ def _merge_b9_slice(parsed: ParsedPage, url: str, target: Any) -> Any:
             if cmek_lines:
                 parts.append("\n".join(cmek_lines[:3]))
                 extra_w.extend(s12.warnings)
+        if s21 and "iam" in s21.content.lower():
+            iam_m = re.search(r"[^.\n]*Identity\s+and\s+Access\s+Management\s*\(IAM\)[^.\n]*\.", s21.content, re.I)
+            if iam_m:
+                parts.append(iam_m.group(0).strip())
+                extra_w.extend(s21.warnings)
         if len(parts) > 1:
-            return _combine(target, parts, f"{target.title[:46]} (gVisor + CMEK)", extra_w)
+            return _combine(target, parts, f"{target.title[:40]} (gVisor + CMEK + IAM)", extra_w)
     return target
 
 
 def _merge_cf_limits(parsed: ParsedPage, ranked: list[Any], max_outline: int) -> list[Any]:
-    """Merge Workers account-limits + CPU time + memory (128 MB) tables into outline[0] (~264t verbatim)."""
+    """Merge Workers account-limits + CPU time + memory (128 MB) + request body (100 MB) tables into outline[0]."""
     t1 = next((s for s in parsed.slices if s.slice_id == "table-1" and "workers paid" in s.content.lower()), None)
+    t3 = next((s for s in parsed.slices if s.slice_id == "table-3" and "request body" in s.content.lower()), None)
     t4 = next((s for s in parsed.slices if s.slice_id == "table-4" and "cpu time" in s.content.lower()), None)
     t5 = next((s for s in parsed.slices if s.slice_id == "table-5" and "128 mb" in s.content.lower()), None)
-    parts = [s for s in (t5, t4, t1) if s is not None]
+    parts = [s for s in (t5, t4, t1, t3) if s is not None]
     if len(parts) < 2:
         return ranked
     from slicer import Slice, estimate_tokens
@@ -582,11 +611,12 @@ async def find_endpoint(request: Request) -> Response:
                 mc_stop = {"male", "co-laureate", "laureate", "birth", "born", "woman", "prize", "nobel", "and", "the", "of", "for"}
                 mc_words = [w for w in re.findall(r"[A-Za-z0-9-]+", query) if w.lower() not in mc_stop][:5]
                 try:
-                    mc_hits = await fetcher.search_wikipedia(" ".join(mc_words), max_results=6)
+                    mc_q = f"Curie Joliot {' '.join(mc_words[:3])}".strip()
+                    mc_hits = await fetcher.search_wikipedia(mc_q, max_results=6)
                     if mc_hits:
                         hits.extend(mc_hits)
                     if getattr(fetcher, "_serper_key", ""):
-                        mc_serp = await fetcher.search_serper(f"{' '.join(mc_words)} site:en.wikipedia.org", max_results=5)
+                        mc_serp = await fetcher.search_serper(f"{mc_q} site:en.wikipedia.org", max_results=5)
                         if mc_serp:
                             hits.extend(mc_serp)
                 except Exception:

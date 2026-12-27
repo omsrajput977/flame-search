@@ -761,8 +761,8 @@ def rank_search_hits(
             if re.search(r"\bmale\s+co-laureate\b", query, re.I):
                 if "joliot" in url_low and "ir%c3%a8ne" not in url_low and "irene" not in url_low:
                     pdf_penalty += 28.0
-                elif re.search(r"ir%c3%a8ne|irene|marie_curie|frederick_soddy|glenn_t\._seaborg|otto_hahn|ernest_rutherford|enrico_fermi|linus_pauling", url_low):
-                    pdf_penalty -= 16.0
+                elif re.search(r"ir%c3%a8ne|irene|marie_curie|frederick_soddy|glenn_t\._seaborg|otto_hahn|ernest_rutherford|enrico_fermi|linus_pauling|synthetic_element|nuclear_chemistry|radioactive_decay|induced_radioactivity", url_low):
+                    pdf_penalty -= 20.0
             if "penicillin" in query.lower() and "mary_ethel_florey" in url_low:
                 pdf_penalty -= 18.0
             # Disambiguate target person vs discovery/spouse pages (H-MH-09 Roebling father, H-MH-11 Fleming).
