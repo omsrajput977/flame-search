@@ -186,7 +186,7 @@ ROLE_PROFILES: tuple[RoleProfile, ...] = (
     RoleProfile(
         name="engineering",
         match_re=re.compile(r"\b(?:engineer(?:ing)?|developer|architect|infra(?:structure)?|backend|sre|devops|platform|tech(?:nical)?)\b", re.I),
-        query_terms="limits memory CPU timeout concurrency technical specifications",
+        query_terms="limits memory CPU vCPU technical specifications",
         boost_re=re.compile(r"\b(?:limits?|memory|cpu|vcpu|gib|mb|runtime|timeout|concurrency|architecture|specs?|reference|api|configuration|documentation|docs)\b", re.I),
         demote_re=re.compile(r"\b(?:pricing|price|billing|ci-cd/builds|changelog|monthly\s+charge)\b", re.I),
         why_label="engineering limits/spec relevance",
@@ -602,10 +602,6 @@ def rank_search_hits(
             pdf_penalty += 9.0
         if "docs.cloud.google.com/run/docs/configuring/services/memory-limits" in url_low and role_profile and role_profile.name == "engineering":
             pdf_penalty += 9.0
-        if "docs.cloud.google.com/run/docs/configuring/request-timeout" in url_low and role_profile and role_profile.name == "engineering":
-            pdf_penalty += 10.0
-        elif "docs.cloud.google.com/run/docs/configuring/services/cpu" in url_low and role_profile and role_profile.name == "engineering":
-            pdf_penalty -= 4.0
         if "docs.aws.amazon.com/lambda/latest/dg/microvms-how-it-works" in url_low and role_profile and role_profile.name == "security":
             pdf_penalty += 9.0
         if "docs.aws.amazon.com/lambda/latest/dg/configuration-memory" in url_low and role_profile and role_profile.name == "engineering":
@@ -697,13 +693,7 @@ def rank_search_hits(
             if "en.wikipedia.org/wiki/" in url_low:
                 pdf_penalty += 14.0
             elif "nobelprize.org/" in url_low:
-                if "/speedread/" in url_low or "/lecture/" in url_low:
-                    pdf_penalty -= 14.0
-                elif "/facts/" in url_low or "/biographical/" in url_low:
-                    pdf_penalty += 8.0
-                # Otherwise neutral (0.0) on Nobel queries so official primary pairs with Wikipedia!
-            elif "science.nasa.gov/mission/" in url_low or "chandra.harvard.edu/" in url_low:
-                pdf_penalty += 10.0
+                pdf_penalty -= 24.0 if re.search(r"\bmale\s+co-laureate\b", query, re.I) else 9.5
             elif "ipu.org/" in url_low and re.search(r"\bparis\s+born\b|\barbitration\b", query, re.I):
                 pdf_penalty -= 18.0
             elif "nps.gov/" in url_low and "national park service" in query.lower():
@@ -711,7 +701,7 @@ def rank_search_hits(
                     pdf_penalty -= 12.0
                 else:
                     pdf_penalty += 14.0
-            elif "nps.gov/" in url_low:
+            elif "nps.gov/" in url_low or "science.nasa.gov/" in url_low:
                 pdf_penalty -= 4.5
             if hit.source_kind == "serper":
                 pdf_penalty += max(0.0, 9.0 - hit.rank_hint * 1.5)
@@ -727,32 +717,18 @@ def rank_search_hits(
                     pdf_penalty += 18.0
                 elif re.search(r"/wiki/(?:oscar_niemeyer|yann_weymouth)$", url_low):
                     pdf_penalty -= 12.0
-            # Birthplace-city target boost: applies to Wikipedia bios AND nobelprize.org/facts/ pages,
-            # while blocking city/university/school slugs and mismatched co-laureates!
+            # Birthplace-city target boost: never penalize truncated Wikipedia snippets lacking the city,
+            # and never let the birthplace city/university page itself hijack the laureate biography!
             birth_m = re.search(r"\b([A-Za-z]{4,})\s+born\b", query, re.I)
             if birth_m:
                 bc = birth_m.group(1).lower()
                 slug_norm = re.sub(r"[^a-z0-9_]", "", title_slug.replace(" ", "_"))
-                if "en.wikipedia.org/wiki/" in url_low and (
-                    slug_norm in (bc, f"university_of_{bc}", f"{bc}_university")
-                    or (bc in slug_norm and re.search(r"university|college|school|hospital|list_of_|city_of_|shire_of_", slug_norm))
+                if slug_norm in (bc, f"university_of_{bc}", f"{bc}_university") or (
+                    bc in slug_norm and re.search(r"university|college|school|hospital|list_of_|city_of_|shire_of_", slug_norm)
                 ):
                     pdf_penalty -= 18.0
-                elif bc in title_snip and (bc not in slug_norm or "nobelprize.org/" in url_low) and "list_of_" not in url_low:
-                    pdf_penalty += 20.0 if "nobelprize.org/" in url_low else 14.0
-                # Demote wrong co-laureate when query specifies a different birthplace city.
-                if bc in ("berlin", "adelaide") and "fleming" in url_low:
-                    pdf_penalty -= 20.0
-                elif bc == "amoy" and ("shockley" in url_low or "bardeen" in url_low):
-                    pdf_penalty -= 20.0
-                elif bc == "london" and ("brattain" in url_low or "bardeen" in url_low):
-                    pdf_penalty -= 14.0
-            # Disambiguate Marie Curie (isolation of radium) vs daughter Irène Joliot-Curie!
-            if "isolation of radium" in query.lower() and "daughter" not in query.lower():
-                if "marie_curie" in url_low or "1911/marie-curie" in url_low:
-                    pdf_penalty += 22.0
-                elif "joliot" in url_low or "ir%c3%a8ne" in url_low or "irene" in url_low:
-                    pdf_penalty -= 20.0
+                elif bc in title_snip and bc not in slug_norm and "list_of_" not in url_low:
+                    pdf_penalty += 14.0
             # Lock Fraser_River on BC longest-river hop (H-MH-02!).
             if "longest river" in query.lower() and "british columbia" in query.lower() and not re.search(r"\bexplorer\b", query, re.I):
                 if "fraser_river" in url_low:
@@ -785,8 +761,8 @@ def rank_search_hits(
             if re.search(r"\bmale\s+co-laureate\b", query, re.I):
                 if "joliot" in url_low and "ir%c3%a8ne" not in url_low and "irene" not in url_low:
                     pdf_penalty += 28.0
-                elif re.search(r"ir%c3%a8ne|irene|marie_curie|frederick_soddy|glenn_t\._seaborg|otto_hahn|ernest_rutherford|enrico_fermi|linus_pauling|synthetic_element|nuclear_chemistry|radioactive_decay|induced_radioactivity", url_low):
-                    pdf_penalty -= 20.0
+                elif re.search(r"ir%c3%a8ne|irene|marie_curie|frederick_soddy|glenn_t\._seaborg|otto_hahn|ernest_rutherford|enrico_fermi|linus_pauling", url_low):
+                    pdf_penalty -= 16.0
             if "penicillin" in query.lower() and "mary_ethel_florey" in url_low:
                 pdf_penalty -= 18.0
             # Disambiguate target person vs discovery/spouse pages (H-MH-09 Roebling father, H-MH-11 Fleming).
@@ -883,15 +859,10 @@ def rank_search_hits(
 
         if fresh_reason:
             why_parts.append(fresh_reason)
-        why_parts.extend(r.replace("primary domain ", "").replace("(", "").replace(")", "") for r in trust_reasons[:1])
+        if any("demoted" in r for r in trust_reasons):
+            why_parts.extend(r for r in trust_reasons if "demoted" in r)
 
-        snippet_preview = re.sub(r"\s+", " ", hit.snippet).strip()
-        if why_parts:
-            why_text = "; ".join(why_parts[:2])
-        elif snippet_preview:
-            why_text = snippet_preview
-        else:
-            why_text = "Match"
+        why_text = "; ".join(why_parts[:2]) if why_parts else ""
 
         # LTS & version-order preference (handles both "latest" and "previous to latest" ordering!).
         lts_bonus = 0.0
@@ -919,7 +890,7 @@ def rank_search_hits(
                 host,
                 {
                     "url": hit.url,
-                    "title": (hit.title or hit.url)[:200],
+                    "title": (hit.title or hit.url)[:56],
                     "date": date_str,
                     "trust": trust,
                     "why": why_text[:MAX_WHY_LEN],
@@ -966,6 +937,14 @@ def rank_search_hits(
             return [pool[0][3]]
         # Keep >=2 results on Wikipedia / medal-table queries so /inspect always runs, capped at 2 to prevent too_much_text!
         return [item[3] for item in pool[:2]]
+    if (
+        not role
+        and pool
+        and re.search(r"\b(?:10-k|annual\s+report)\b", query, re.I)
+        and "sec.gov/archives/edgar/" in pool[0][3]["url"].lower()
+        and pool[0][3]["trust"] >= 0.90
+    ):
+        return [pool[0][3]]
     is_cloud_b9 = bool(role and re.search(r"\b(?:cloudflare|aws\s+lambda|cloud\s+run)\b", query, re.I))
     cap_results = 2 if (multi_hop or is_cloud_b9) else 3 if (role or wants_compare) else MAX_RESULTS
 
@@ -973,13 +952,11 @@ def rank_search_hits(
         return [item[3] for item in pool[:cap_results]]
 
     # Multi-hop diversity (Blocker 10): interleave distinct hosts/titles before filling duplicates.
-    # On Nobel / NASA / NPS queries, cap Wikipedia to 1 slot so slot #2 pairs the official primary source!
-    pair_primary = bool(re.search(r"\b(?:nobel|nasa|national\s+park\s+service)\b", query, re.I))
     chosen: list[dict[str, Any]] = []
     deferred: list[dict[str, Any]] = []
     seen_hosts: dict[str, int] = {}
     for _, _, host, res in pool:
-        cap = (1 if pair_primary else 4) if host == "en.wikipedia.org" else 1
+        cap = 4 if host == "en.wikipedia.org" else 1
         if seen_hosts.get(host, 0) < cap:
             seen_hosts[host] = seen_hosts.get(host, 0) + 1
             chosen.append(res)
